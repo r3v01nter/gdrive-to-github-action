@@ -3,21 +3,14 @@
 
 from __future__ import annotations
 
-import base64
 import gzip
-import hashlib
 import io
-import json
-import os
 import pathlib
-import random
 import stat
 import struct
-import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 import unittest
 import zipfile
 import zlib
@@ -27,7 +20,7 @@ _TESTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
-from _guardrails_test_base import *  # noqa: E402,F401,F403
+from _guardrails_test_base import FAKE_GH, GuardrailsTestBase, guardrails  # noqa: E402
 from _guardrails_test_base import GuardrailsTestBase  # noqa: E402
 
 
@@ -62,7 +55,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
     def test_zip_gbk_chinese_filename(self):
         # Build a genuine legacy non-UTF-8 (flag_bits & 0x800 == 0) GBK-encoded ZIP archive.
         filename_bytes = "中文测试.md".encode("gbk")
-        payload = "# 中文".encode("utf-8")
+        payload = "# 中文".encode()
         crc = zlib.crc32(payload) & 0xFFFFFFFF
         local_hdr = struct.pack(
             "<IHHHHHIIIHH",
@@ -245,7 +238,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             return buf.getvalue()
 
         plain_zip = _zip_bytes({"hello.txt": b"clean"})
-        secret_zip = _zip_bytes({"leak.txt": ("tok=" + FAKE_GH).encode("utf-8")})
+        secret_zip = _zip_bytes({"leak.txt": ("tok=" + FAKE_GH).encode()})
 
         # Disguised ZIPs including prepended text/binary SFX ZIPs across text & jar extensions
         sfx_cases = (
@@ -289,7 +282,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
         self.assertEqual(ctx_dz.exception.error_code, "SECRET_DETECTED")
         self.assertNotIn(FAKE_GH, str(ctx_dz.exception))
 
-        secret_docx = _zip_bytes({"word/document.xml": f"<w:t>{FAKE_GH}</w:t>".encode("utf-8")})
+        secret_docx = _zip_bytes({"word/document.xml": f"<w:t>{FAKE_GH}</w:t>".encode()})
         tar_buf = io.BytesIO()
         with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
             ti = tarfile.TarInfo("docs/secret.docx")
@@ -349,7 +342,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             return zip_blob[: pos + 20] + struct.pack("<H", len(new_comment)) + new_comment
 
         def _build_zip64_single_file(name: str, payload: bytes, comment: bytes = b"") -> bytes:
-            fn = name.encode("utf-8")
+            fn = name.encode()
             crc = zlib.crc32(payload) & 0xFFFFFFFF
             local_hdr = struct.pack(
                 "<IHHHHHIIIHH",
@@ -374,7 +367,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             )
             return local_hdr + fn + payload + cd_hdr + fn + eocd64 + loc64 + eocd + comment
 
-        secret_bytes = ("tok=" + FAKE_GH).encode("utf-8")
+        secret_bytes = ("tok=" + FAKE_GH).encode()
         fake_empty_eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 0, 0, 0, 0, 0)
         fake_low_count_eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, 46, 0, 0)
         fake_offset_eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 2, 2, 999, 12345, 0)
@@ -540,7 +533,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             zip64_ver: bool = False,
             cd_fname_override: bytes | None = None,
         ) -> tuple[bytes, bytes, int, int, int]:
-            fn = name.encode("utf-8")
+            fn = name.encode()
             crc = zlib.crc32(raw_data) & 0xFFFFFFFF
             if compress:
                 method = 8
@@ -607,7 +600,7 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             )
             return prefix + body + cd_bytes + eocd
 
-        secret_bytes = ("tok=" + FAKE_GH).encode("utf-8")
+        secret_bytes = ("tok=" + FAKE_GH).encode()
         safe_lfh, safe_cd, *_ = _make_entry("safe.txt", b"harmless")
         xml_lfh, xml_cd, *_ = _make_entry("word/document.xml", b"<w:t>safe</w:t>")
         b_lfh, b_cd, *_ = _make_entry("b.txt", b"also safe")

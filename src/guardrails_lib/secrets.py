@@ -9,7 +9,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import IO, List, Optional, Tuple
+from typing import IO
 
 from .constants import (
     ASCII_PRINTABLE_RUN_RE,
@@ -38,7 +38,6 @@ from .constants import (
 )
 from .encoding import detect_text_encoding, normalize_for_scan, strip_zero_width_bytes
 
-
 def shannon_entropy(value: str) -> float:
     if not value:
         return 0.0
@@ -47,7 +46,6 @@ def shannon_entropy(value: str) -> float:
         counts[ch] = counts.get(ch, 0) + 1
     length = len(value)
     return -sum((c / length) * math.log2(c / length) for c in counts.values())
-
 
 def is_valid_jwt_candidate(token: str) -> bool:
     parts = token.split(".")
@@ -64,7 +62,6 @@ def is_valid_jwt_candidate(token: str) -> bool:
             return False
     return True
 
-
 def is_placeholder_value(val: str) -> bool:
     """Return True only when the entire candidate value is a template or placeholder phrase."""
     if not val:
@@ -80,7 +77,6 @@ def is_placeholder_value(val: str) -> bool:
         return False
     return all(tok in PLACEHOLDER_ALLOWED_WORDS or tok.isdigit() for tok in tokens)
 
-
 def is_high_signal_url_basic_auth(user: str, password: str, host: str) -> bool:
     if not user or not password or not host:
         return False
@@ -93,7 +89,6 @@ def is_high_signal_url_basic_auth(user: str, password: str, host: str) -> bool:
     if low_pw in ("password", "changeme", "placeholder", "your_password"):
         return False
     return True
-
 
 def is_high_signal_secret_value(val: str) -> bool:
     if is_placeholder_value(val):
@@ -108,21 +103,19 @@ def is_high_signal_secret_value(val: str) -> bool:
     ])
     return classes >= 3
 
-
-def check_deadline(deadline: Optional[float]) -> None:
+def check_deadline(deadline: float | None) -> None:
     if deadline is not None and time.monotonic() > deadline:
         raise GuardrailError(
             "Secret scan timed out before completing (fail-closed).",
             error_code="SCAN_TIMEOUT",
         )
 
-
 def scan_text_for_hits(
     text: str,
-    hits: List[str],
+    hits: list[str],
     *,
-    rules: Tuple[Tuple[str, re.Pattern[str]], ...] = SECRET_RULES,
-    deadline: Optional[float] = None,
+    rules: tuple[tuple[str, re.Pattern[str]], ...] = SECRET_RULES,
+    deadline: float | None = None,
 ) -> None:
     if not text:
         return
@@ -182,13 +175,12 @@ def scan_text_for_hits(
                 hits.append("GENERIC_SECRET_ASSIGNMENT")
                 break
 
-
 def scan_binary_runs(
     raw_buf: bytes,
-    hits: List[str],
+    hits: list[str],
     *,
     include_ascii: bool,
-    deadline: Optional[float] = None,
+    deadline: float | None = None,
 ) -> None:
     """Strip zero-width byte sequences, then extract ASCII/UTF-16/UTF-32 printable runs with cheap prefilters."""
     check_deadline(deadline)
@@ -202,7 +194,7 @@ def scan_binary_runs(
 
     # Any >=8-char UTF-16LE/BE printable run places 8 consecutive NULs on even or odd stride-2 indices.
     if (STRIDE2_NUL8 in cleaned_buf[0::2]) or (STRIDE2_NUL8 in cleaned_buf[1::2]):
-        u16le_runs: List[str] = []
+        u16le_runs: list[str] = []
         for m in UTF16LE_TAIL_RUN_RE.finditer(cleaned_buf):
             st = m.start()
             if st > 0 and cleaned_buf[st - 1] in PRINTABLE_ASCII_BYTES:
@@ -215,7 +207,7 @@ def scan_binary_runs(
             scan_text_for_hits("\n".join(u16be_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
 
     if b"\x00\x00\x00" in cleaned_buf:
-        u32le_runs: List[str] = []
+        u32le_runs: list[str] = []
         for m in UTF32LE_TAIL_RUN_RE.finditer(cleaned_buf):
             st = m.start()
             if st > 0 and cleaned_buf[st - 1] in PRINTABLE_ASCII_BYTES:
@@ -227,15 +219,14 @@ def scan_binary_runs(
         if u32be_runs:
             scan_text_for_hits("\n".join(u32be_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
 
-
 def scan_bytes_streaming(
     fh: IO[bytes],
-    hits: List[str],
+    hits: list[str],
     *,
     max_bytes: int,
     total_budget_used: int,
     max_total_bytes: int,
-    deadline: Optional[float],
+    deadline: float | None,
     label: str,
 ) -> int:
     raw_tail = b""
@@ -266,8 +257,7 @@ def scan_bytes_streaming(
         raw_tail = buf[-BIN_CHUNK_OVERLAP:] if len(buf) > BIN_CHUNK_OVERLAP else buf
     return total_budget_used
 
-
-def scan_fileobj_for_secrets(fh: IO[bytes], hits: List[str], *, deadline: Optional[float] = None) -> List[str]:
+def scan_fileobj_for_secrets(fh: IO[bytes], hits: list[str], *, deadline: float | None = None) -> list[str]:
     """Scan a seekable binary stream using overlapping 1 MiB chunks."""
     fh.seek(0)
     head = fh.read(8192)
@@ -307,10 +297,9 @@ def scan_fileobj_for_secrets(fh: IO[bytes], hits: List[str], *, deadline: Option
         tail = text[-CHUNK_OVERLAP:]
     return hits
 
-
-def scan_file_for_secrets(fp: Path, *, deadline: Optional[float] = None) -> List[str]:
+def scan_file_for_secrets(fp: Path, *, deadline: float | None = None) -> list[str]:
     """Scan a file in overlapping 1 MiB chunks and return matched rule names only."""
-    hits: List[str] = []
+    hits: list[str] = []
     with open(fp, "rb") as fh:
         scan_fileobj_for_secrets(fh, hits, deadline=deadline)
     return hits

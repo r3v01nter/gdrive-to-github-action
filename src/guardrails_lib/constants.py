@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Tuple
 
 DEFAULT_MAX_RAW_FILES = 5000
 DEFAULT_MAX_STAGED_FILES = 5000
@@ -36,7 +35,7 @@ BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068
 
 _ZW_CHARS = ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff")
 # Order UTF-32 before UTF-16 so stripping 4-byte sequences never leaves stray NUL pairs.
-ZERO_WIDTH_BYTE_SEQS: Tuple[bytes, ...] = (
+ZERO_WIDTH_BYTE_SEQS: tuple[bytes, ...] = (
     *(c.encode("utf-32-le") for c in _ZW_CHARS),
     *(c.encode("utf-32-be") for c in _ZW_CHARS),
     *(c.encode("utf-16-le") for c in _ZW_CHARS),
@@ -44,19 +43,19 @@ ZERO_WIDTH_BYTE_SEQS: Tuple[bytes, ...] = (
     *(c.encode("utf-8") for c in _ZW_CHARS),
 )
 ZERO_WIDTH_BYTES_RE = re.compile(b"|".join(re.escape(s) for s in ZERO_WIDTH_BYTE_SEQS))
-ZW_UTF8_GUARDS: Tuple[bytes, ...] = (b"\xe2\x80", b"\xe2\x81", b"\xef\xbb")
-ZW_UTF16_GUARDS: Tuple[bytes, ...] = (
+ZW_UTF8_GUARDS: tuple[bytes, ...] = (b"\xe2\x80", b"\xe2\x81", b"\xef\xbb")
+ZW_UTF16_GUARDS: tuple[bytes, ...] = (
     b"\x0b\x20", b"\x0c\x20", b"\x0d\x20", b"\x60\x20", b"\xff\xfe",
     b"\x20\x0b", b"\x20\x0c", b"\x20\x0d", b"\x20\x60", b"\xfe\xff",
 )
 
-ZIP_MAGICS: Tuple[bytes, ...] = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+ZIP_MAGICS: tuple[bytes, ...] = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 OFFICE_ZIP_EXTS = frozenset({".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"})
-TAR_SUFFIXES: Tuple[str, ...] = (".tar", ".tgz", ".tar.gz", ".tbz2", ".tar.bz2", ".txz", ".tar.xz")
+TAR_SUFFIXES: tuple[str, ...] = (".tar", ".tgz", ".tar.gz", ".tbz2", ".tar.bz2", ".txz", ".tar.xz")
 GZIP_MAGIC = b"\x1f\x8b"
 SEVENZ_MAGIC = b"7z\xbc\xaf\x27\x1c"
 RAR_MAGIC = b"Rar!\x1a\x07"
-RAR_MAGICS: Tuple[bytes, ...] = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+RAR_MAGICS: tuple[bytes, ...] = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
 
 # Permanently blocked IDE, VCS, hook, CI, and environment execution paths (cannot be overridden).
 PERMANENT_PROTECTED_NAMES = frozenset({
@@ -157,7 +156,7 @@ WINDOWS_RESERVED_NAMES = frozenset({
 })
 WINDOWS_FORBIDDEN_CHARS = frozenset('<>:"|?*')
 
-SENSITIVE_REGEXES: Tuple[re.Pattern[str], ...] = (
+SENSITIVE_REGEXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\.env$", re.I),
     re.compile(r"^\.env\.(?!(?:example|sample|template)$).+$", re.I),
     re.compile(r"^auth\.json$", re.I),
@@ -194,7 +193,7 @@ SENSITIVE_REGEXES: Tuple[re.Pattern[str], ...] = (
     ),
 )
 
-SENSITIVE_PATH_REGEXES: Tuple[re.Pattern[str], ...] = (
+SENSITIVE_PATH_REGEXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:^|/)\.aws/credentials$", re.I),
     re.compile(r"(?:^|/)\.aws/config$", re.I),
     re.compile(r"(?:^|/)\.docker/config\.json$", re.I),
@@ -213,7 +212,7 @@ SENSITIVE_PATH_REGEXES: Tuple[re.Pattern[str], ...] = (
 
 # High-distinctiveness prefix tokens drop leading \b so glued strings (e.g.
 # "wordghp_...", "XBearer <tok>", "xpostgres://<user>:<pass>@h", "ELFghp_...") are caught.
-SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "GITHUB_TOKEN",
         re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
@@ -271,7 +270,7 @@ SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("URL_BASIC_AUTH", re.compile(r"https?://([^/\s:@]+):([^/\s@]{8,})@([^/\s:]+)")),
 )
 
-BINARY_SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
+BINARY_SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (name, re.compile(rx.pattern[2:], rx.flags))
     if (name == "JWT" and rx.pattern.startswith(r"\b"))
     else (name, rx)
@@ -279,7 +278,7 @@ BINARY_SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
 )
 
 # Exact per-rule lowercase literal anchors (every match of a rule MUST contain at least one anchor).
-RULE_ANCHORS_LOW: dict[str, Tuple[str, ...]] = {
+RULE_ANCHORS_LOW: dict[str, tuple[str, ...]] = {
     "GITHUB_TOKEN": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
     "GOOGLE_API_KEY": ("aiza",),
     "GOOGLE_OAUTH_CLIENT_SECRET": ("gocspx-",),
@@ -311,7 +310,7 @@ RULE_ANCHORS_LOW: dict[str, Tuple[str, ...]] = {
     "AZURE_STORAGE_KEY": ("accountkey=",),
     "URL_BASIC_AUTH": ("://",),
 }
-GENERIC_ANCHORS_LOW: Tuple[str, ...] = (
+GENERIC_ANCHORS_LOW: tuple[str, ...] = (
     "password", "passwd", "pwd", "credential", "api_key", "api-key", "apikey",
     "client_secret", "client-secret", "access_token", "access-token",
     "secret_key", "secret-key", "aws_secret", "aws-secret", "auth_token",
@@ -320,7 +319,7 @@ GENERIC_ANCHORS_LOW: Tuple[str, ...] = (
 
 # Fast literal anchors to avoid running expensive regexes on clean chunks.
 # Bare "ey"/"ew" are checked separately in scan_text_for_hits() with a "." gate.
-SCAN_LITERAL_ANCHORS: Tuple[str, ...] = (
+SCAN_LITERAL_ANCHORS: tuple[str, ...] = (
     "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AIza", "GOCSPX-",
     "ya29.", "sk-", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "AKIA",
     "ASIA", "PRIVATE KEY", "service_account", "Bearer", "://", "xoxb-", "xoxa-",
@@ -329,7 +328,7 @@ SCAN_LITERAL_ANCHORS: Tuple[str, ...] = (
     "shpat_", "shppa_", "shpss_", "shpca_", "dop_v1_", "doo_v1_", "dor_v1_",
     "lin_api_", "sbp_", "v1.0-", "twilio", "AccountKey=", *GENERIC_ANCHORS_LOW,
 )
-SCAN_LITERAL_ANCHORS_LOW: Tuple[str, ...] = tuple(a.lower() for a in SCAN_LITERAL_ANCHORS)
+SCAN_LITERAL_ANCHORS_LOW: tuple[str, ...] = tuple(a.lower() for a in SCAN_LITERAL_ANCHORS)
 
 JWT_EY_RE = re.compile(r"ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
 JWT_EW_RE = re.compile(r"ew[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
@@ -341,7 +340,7 @@ GENERIC_KEY_SEP_RE = re.compile(
 GENERIC_ASSIGNMENT_RE = re.compile(
     r"""(?i)(?:password|passwd|pwd|credential|api[-_]?key|client[-_]?secret|access[-_]?token|secret[-_]?key|aws[-_]?secret[-_]?access[-_]?key|auth[-_]?token|private[-_]?token|token)["']?\s*[:=]\s*["']?([^\s"'`,;)}\]]{16,})"""
 )
-PLACEHOLDER_SUBSTRINGS: Tuple[str, ...] = (
+PLACEHOLDER_SUBSTRINGS: tuple[str, ...] = (
     "your_", "example", "placeholder", "dummy", "changeme", "replace_me",
     "xxxx", "****", "test_", "synthetic_", "redact", "sample",
 )
@@ -358,7 +357,7 @@ PLACEHOLDER_ALLOWED_WORDS = PLACEHOLDER_MARKER_WORDS | frozenset({
 })
 REPEATED_MASK_RE = re.compile(r"^[xX*._\-0]+$")
 
-BINARY_MAGICS: Tuple[bytes, ...] = (
+BINARY_MAGICS: tuple[bytes, ...] = (
     b"\x89PNG\r\n\x1a\n",
     b"PK\x03\x04",
     b"PK\x05\x06",
@@ -370,7 +369,7 @@ BINARY_MAGICS: Tuple[bytes, ...] = (
     b"SQLite format 3\x00",
 )
 
-ERROR_CODE_PRIORITY: Tuple[str, ...] = (
+ERROR_CODE_PRIORITY: tuple[str, ...] = (
     "SECRET_DETECTED",
     "PROTECTED_PATH_BLOCKED",
     "AGENT_CONFIG_BLOCKED",
@@ -384,7 +383,6 @@ ERROR_CODE_PRIORITY: Tuple[str, ...] = (
     "SCAN_TIMEOUT",
 )
 
-
 @dataclass
 class GuardrailResult:
     staged_count: int
@@ -392,7 +390,6 @@ class GuardrailResult:
     unzipped_count: int
     skipped_nested_count: int
     elapsed_seconds: float
-
 
 class GuardrailError(RuntimeError):
     """Raised when a hard security, size, collision, or integrity guardrail blocks sync."""

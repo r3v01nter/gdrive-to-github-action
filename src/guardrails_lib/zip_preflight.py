@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import struct
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Callable, List, Optional, Tuple
+from typing import IO
 
 from .constants import (
     CHUNK_BYTES,
@@ -20,13 +21,14 @@ from .constants import (
 )
 from .secrets import check_deadline
 
+
 @dataclass
 class ScanBudget:
     """Shared mutable budget across nested read-only container scans."""
 
     max_bytes: int
     max_entries: int
-    deadline: Optional[float] = None
+    deadline: float | None = None
     bytes_used: int = 0
     entries_used: int = 0
 
@@ -50,12 +52,10 @@ class ScanBudget:
                 error_code="SIZE_CEILING_EXCEEDED",
             )
 
-
 def contains_unsupported_archive_magic(buf: bytes) -> bool:
     return SEVENZ_MAGIC in buf or any(m in buf for m in RAR_MAGICS)
 
-
-def _fileobj_has_unsupported_archive(fh: IO[bytes], *, deadline: Optional[float] = None) -> bool:
+def _fileobj_has_unsupported_archive(fh: IO[bytes], *, deadline: float | None = None) -> bool:
     fh.seek(0)
     tail = b""
     while True:
@@ -69,20 +69,16 @@ def _fileobj_has_unsupported_archive(fh: IO[bytes], *, deadline: Optional[float]
         tail = buf[-MAGIC_CHUNK_OVERLAP:] if len(buf) > MAGIC_CHUNK_OVERLAP else buf
     return False
 
-
-def has_embedded_unsupported_archive(fp: Path, *, deadline: Optional[float] = None) -> bool:
+def has_embedded_unsupported_archive(fp: Path, *, deadline: float | None = None) -> bool:
     """Stream-search the entire file (with 16B overlap) for 7z/RAR signatures at any offset."""
     with open(fp, "rb") as fh:
         return _fileobj_has_unsupported_archive(fh, deadline=deadline)
 
-
 def has_tar_magic(head: bytes) -> bool:
     return len(head) >= 263 and head[257:263] in (b"ustar\x00", b"ustar ")
 
-
 def is_tar_suffix(name: str) -> bool:
     return name.lower().endswith(TAR_SUFFIXES)
-
 
 def _stream_size(fh: IO[bytes]) -> int:
     pos = fh.tell()
@@ -91,17 +87,14 @@ def _stream_size(fh: IO[bytes]) -> int:
     fh.seek(pos)
     return size
 
-
 _VALID_ZIP_METHODS = frozenset({0, 8, 9, 12, 14, 99})
 _ZIP_SNIFF_OVERLAP = 64
-
 
 def _read_at(fh: IO[bytes], offset: int, length: int) -> bytes:
     if offset < 0 or length <= 0:
         return b""
     fh.seek(offset)
     return fh.read(length)
-
 
 def _is_plausible_local_header(hdr: bytes) -> bool:
     if len(hdr) < 30 or hdr[:4] != b"PK\x03\x04":
@@ -111,7 +104,6 @@ def _is_plausible_local_header(hdr: bytes) -> bool:
     fname_len = struct.unpack_from("<H", hdr, 26)[0]
     return ver_needed <= 63 and comp_method in _VALID_ZIP_METHODS and 0 < fname_len < 4096
 
-
 def _is_plausible_cd_header(hdr: bytes) -> bool:
     if len(hdr) < 46 or hdr[:4] != b"PK\x01\x02":
         return False
@@ -120,8 +112,7 @@ def _is_plausible_cd_header(hdr: bytes) -> bool:
     fname_len = struct.unpack_from("<H", hdr, 28)[0]
     return ver_needed <= 63 and comp_method in _VALID_ZIP_METHODS and 0 < fname_len < 4096
 
-
-def _stream_contains_any(fh: IO[bytes], end_offset: int, needles: Tuple[bytes, ...], *, deadline: Optional[float] = None) -> bool:
+def _stream_contains_any(fh: IO[bytes], end_offset: int, needles: tuple[bytes, ...], *, deadline: float | None = None) -> bool:
     if end_offset <= 0:
         return False
     fh.seek(0)
@@ -141,10 +132,9 @@ def _stream_contains_any(fh: IO[bytes], end_offset: int, needles: Tuple[bytes, .
         tail = buf[-_ZIP_SNIFF_OVERLAP:] if len(buf) > _ZIP_SNIFF_OVERLAP else buf
     return False
 
-
-def _parse_extra_tlv(extra: bytes, zip_disp: str) -> List[Tuple[int, bytes]]:
+def _parse_extra_tlv(extra: bytes, zip_disp: str) -> list[tuple[int, bytes]]:
     """Strictly parse ZIP Extra Field TLV records per PKWARE APPNOTE 4.5."""
-    records: List[Tuple[int, bytes]] = []
+    records: list[tuple[int, bytes]] = []
     idx = 0
     end = len(extra)
     while idx < end:
@@ -164,13 +154,12 @@ def _parse_extra_tlv(extra: bytes, zip_disp: str) -> List[Tuple[int, bytes]]:
         idx += data_size
     return records
 
-
 def _parse_zip64_extra(
     extra: bytes,
     uncomp_size32: int,
     comp_size32: int,
-    local_off32: Optional[int] = None,
-) -> Tuple[Optional[int], Optional[int], Optional[int], bool]:
+    local_off32: int | None = None,
+) -> tuple[int | None, int | None, int | None, bool]:
     """Parse ZIP64 extra field 0x0001 per PKWARE APPNOTE 4.5.3.
 
     Returns ``(uncomp_size, comp_size, local_off, found_zip64_or_err)``.
@@ -186,9 +175,9 @@ def _parse_zip64_extra(
         if hdr_id == 0x0001:
             sub = idx
             sub_end = idx + data_size
-            uncomp_val: Optional[int] = uncomp_size32
-            comp_val: Optional[int] = comp_size32
-            off_val: Optional[int] = local_off32
+            uncomp_val: int | None = uncomp_size32
+            comp_val: int | None = comp_size32
+            off_val: int | None = local_off32
             if uncomp_size32 == 0xFFFFFFFF:
                 if sub + 8 > sub_end:
                     return None, None, None, True
@@ -207,8 +196,7 @@ def _parse_zip64_extra(
         idx += data_size
     return uncomp_size32, comp_size32, local_off32, False
 
-
-def is_zip_like_fileobj(fh: IO[bytes], *, deadline: Optional[float] = None) -> bool:
+def is_zip_like_fileobj(fh: IO[bytes], *, deadline: float | None = None) -> bool:
     """Detect ZIP structure across the entire file (header magic, is_zipfile, EOCD/CD, or header pair)."""
     try:
         fh.seek(0)
@@ -295,18 +283,16 @@ def is_zip_like_fileobj(fh: IO[bytes], *, deadline: Optional[float] = None) -> b
     finally:
         fh.seek(0)
 
-
-def is_zip_like_file(fp: Path, *, deadline: Optional[float] = None) -> bool:
+def is_zip_like_file(fp: Path, *, deadline: float | None = None) -> bool:
     with open(fp, "rb") as fh:
         return is_zip_like_fileobj(fh, deadline=deadline)
-
 
 def _check_metadata_budget(
     byte_len: int,
     zip_disp: str,
     *,
-    max_single_bytes: Optional[int],
-    budget: Optional[ScanBudget],
+    max_single_bytes: int | None,
+    budget: ScanBudget | None,
 ) -> None:
     if byte_len <= 0:
         return
@@ -327,12 +313,12 @@ def _preflight_zip_fileobj(
     zip_disp: str,
     *,
     allow_sfx: bool = True,
-    deadline: Optional[float] = None,
-    budget: Optional[ScanBudget] = None,
-    max_single_bytes: Optional[int] = None,
-    on_metadata: Optional[Callable[[bytes], None]] = None,
-    on_extra: Optional[Callable[[bytes, List[Tuple[int, bytes]]], None]] = None,
-    on_metadata_stream: Optional[Callable[[IO[bytes], int, int], None]] = None,
+    deadline: float | None = None,
+    budget: ScanBudget | None = None,
+    max_single_bytes: int | None = None,
+    on_metadata: Callable[[bytes], None] | None = None,
+    on_extra: Callable[[bytes, list[tuple[int, bytes]]], None] | None = None,
+    on_metadata_stream: Callable[[IO[bytes], int, int], None] | None = None,
 ) -> int:
     """Strictly validate EOCD uniqueness, ZIP64 consistency, prefix cleanliness, LFH<->CD parity, and tight span coverage.
 
@@ -521,7 +507,7 @@ def _preflight_zip_fileobj(
 
     # Strictly walk every central directory entry, verify LFH<->CD consistency and Data Descriptors,
     # and collect exact byte spans for tight gap-free/overlap-free coverage validation.
-    entries: List[Tuple[int, List[int]]] = []
+    entries: list[tuple[int, list[int]]] = []
     cur_pos = actual_cd_start
     walked = 0
     while cur_pos < cd_end:
@@ -703,14 +689,13 @@ def _preflight_zip_fileobj(
     fh.seek(0)
     return int(total_entries)
 
-
 def preflight_zip_entry_count(
     zip_path: Path,
     max_zip_entries: int,
     zip_disp: str,
     *,
     allow_sfx: bool = True,
-    deadline: Optional[float] = None,
+    deadline: float | None = None,
 ) -> int:
     with open(zip_path, "rb") as fh:
         return _preflight_zip_fileobj(

@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 import re
 import stat
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
-from typing import Iterable, List, Optional, Tuple
 
 from .constants import (
     AGENT_CONFIG_DIRS,
@@ -25,10 +25,9 @@ MAX_IGNORE_FILE_BYTES = 256 * 1024
 _IGNORE_RULE_NAME_RE = re.compile(r"^(?:\*|[A-Z][A-Z0-9_]*)$")
 _WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 
-
 def _posix_glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Translate a POSIX relative glob to regex where '*' does not cross '/'."""
-    out: List[str] = ["^"]
+    out: list[str] = ["^"]
     idx = 0
     length = len(pattern)
     while idx < length:
@@ -64,12 +63,11 @@ def _posix_glob_to_regex(pattern: str) -> re.Pattern[str]:
     out.append("$")
     return re.compile("".join(out))
 
-
 def load_ignore_rules(
-    repo_root: Optional[Path],
+    repo_root: Path | None,
     *,
     show_names: bool = False,
-) -> List[Tuple[str, re.Pattern[str]]]:
+) -> list[tuple[str, re.Pattern[str]]]:
     """Load repo-root .gdrive-sync-ignore rules strictly from a regular non-symlink file.
 
     Syntax per non-empty, non-comment line (max 200 rules):
@@ -104,7 +102,7 @@ def load_ignore_rules(
             error_code="INVALID_INPUT",
         ) from exc
 
-    rules: List[Tuple[str, re.Pattern[str]]] = []
+    rules: list[tuple[str, re.Pattern[str]]] = []
     for lineno, raw_line in enumerate(content.splitlines(), 1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -150,11 +148,10 @@ def load_ignore_rules(
         rules.append((rule_name, compiled))
     return rules
 
-
 def match_ignore_rule(
     rule_name: str,
     candidates: Iterable[str],
-    rules: List[Tuple[str, re.Pattern[str]]],
+    rules: list[tuple[str, re.Pattern[str]]],
 ) -> bool:
     """Return True if a content secret rule matches any candidate relative POSIX path."""
     if not rules:
@@ -167,7 +164,6 @@ def match_ignore_rule(
             return True
     return False
 
-
 def has_permanent_protected_part(parts: Iterable[str]) -> bool:
     low_parts = [part.lower() for part in parts]
     if any(p in PERMANENT_PROTECTED_NAMES for p in low_parts):
@@ -179,16 +175,14 @@ def has_permanent_protected_part(parts: Iterable[str]) -> bool:
             return True
     return False
 
-
-def is_agent_config_path(parts: Tuple[str, ...]) -> bool:
+def is_agent_config_path(parts: tuple[str, ...]) -> bool:
     if not parts:
         return False
     if any(part.lower() in AGENT_CONFIG_DIRS for part in parts):
         return True
     return parts[-1].lower() in AGENT_CONFIG_FILES
 
-
-def is_build_config_path(parts: Tuple[str, ...]) -> bool:
+def is_build_config_path(parts: tuple[str, ...]) -> bool:
     if not parts:
         return False
     low_parts = [part.lower() for part in parts]
@@ -199,8 +193,7 @@ def is_build_config_path(parts: Tuple[str, ...]) -> bool:
             return True
     return False
 
-
-def find_windows_unsafe_reason(parts: Iterable[str]) -> Optional[str]:
+def find_windows_unsafe_reason(parts: Iterable[str]) -> str | None:
     for part in parts:
         if any(
             ord(ch) < 0x20
@@ -218,16 +211,14 @@ def find_windows_unsafe_reason(parts: Iterable[str]) -> Optional[str]:
             return f"uses reserved Windows device name ({stem})"
     return None
 
-
-def dir_prefixes(rel_posix: str) -> List[str]:
+def dir_prefixes(rel_posix: str) -> list[str]:
     parts = PurePosixPath(rel_posix).parts[:-1]
-    prefixes: List[str] = []
+    prefixes: list[str] = []
     cur = ""
     for part in parts:
         cur = f"{cur}/{part}" if cur else part
         prefixes.append(cur)
     return prefixes
-
 
 def ensure_parent_dirs(
     target: Path,
@@ -236,7 +227,7 @@ def ensure_parent_dirs(
     show_names: bool,
 ) -> None:
     cur = target.parent
-    to_check: List[Path] = []
+    to_check: list[Path] = []
     while cur != stage_root and stage_root in cur.parents:
         to_check.append(cur)
         cur = cur.parent
@@ -250,12 +241,11 @@ def ensure_parent_dirs(
             )
     target.parent.mkdir(parents=True, exist_ok=True)
 
-
 def register_staged_path(
     rel_posix: str,
     source_label: str,
     staged_exact: dict[str, str],
-    staged_lower: dict[str, Tuple[str, str]],
+    staged_lower: dict[str, tuple[str, str]],
     staged_dirs_lower: dict[str, str],
     target: Path,
     show_names: bool,
@@ -297,12 +287,11 @@ def register_staged_path(
     staged_exact[rel_posix] = source_label
     staged_lower[rel_key] = (rel_posix, source_label)
 
-
 def check_target_ancestors(repo_root: Path, target_root: Path, show_names: bool) -> None:
     """Walk target_root's ancestor segments under repo_root via os.scandir (O(depth))."""
     repo_res = repo_root.resolve()
     target_abs = Path(os.path.normpath(os.path.abspath(target_root)))
-    rel: Optional[Path] = None
+    rel: Path | None = None
     for candidate_base in (
         Path(os.path.normpath(os.path.abspath(repo_root))),
         Path(os.path.normpath(os.path.abspath(repo_res))),

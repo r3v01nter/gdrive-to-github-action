@@ -3,21 +3,13 @@
 
 from __future__ import annotations
 
-import base64
 import gzip
-import hashlib
 import io
 import json
-import os
 import pathlib
-import random
-import stat
 import struct
-import subprocess
 import sys
 import tarfile
-import tempfile
-import time
 import unittest
 import zipfile
 import zlib
@@ -27,7 +19,7 @@ _TESTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
-from _guardrails_test_base import *  # noqa: E402,F401,F403
+from _guardrails_test_base import FAKE_GH, GuardrailsTestBase, guardrails  # noqa: E402
 from _guardrails_test_base import GuardrailsTestBase  # noqa: E402
 
 
@@ -584,6 +576,7 @@ class ArchivesContainersTestSuite(GuardrailsTestBase):
     def test_embedded_gz_candidate_flood_fails_fast_and_benign_passes(self):
         import random as _rnd
         import time as _time
+
         from guardrails_lib import archives as ga
 
         def _build_z64_docx(z64_ext_data: bytes) -> bytes:

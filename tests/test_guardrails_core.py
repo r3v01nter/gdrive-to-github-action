@@ -3,31 +3,26 @@
 
 from __future__ import annotations
 
-import base64
+import contextlib
 import gzip
 import hashlib
 import io
-import json
 import os
 import pathlib
 import random
-import stat
-import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import unittest
 import zipfile
-import zlib
 from unittest import mock
 
 _TESTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
-from _guardrails_test_base import *  # noqa: E402,F401,F403
+from _guardrails_test_base import FAKE_GH, GUARDRAILS_PATH, GuardrailsTestBase, guardrails  # noqa: E402
 from _guardrails_test_base import GuardrailsTestBase  # noqa: E402
 
 
@@ -195,6 +190,7 @@ class GuardrailsCoreTestSuite(GuardrailsTestBase):
 
     def test_deadline_enforced_during_extract_copy_and_cleans_stage(self):
         import time as _time
+
         from guardrails_lib import archives as ga
         from guardrails_lib import scanner as gs
 

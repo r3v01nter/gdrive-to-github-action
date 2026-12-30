@@ -6,13 +6,11 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import List
 
 MAX_RULES = 100
 MAX_RULE_LEN = 256
 MAX_BRACE_DEPTH = 3
 FORBIDDEN_PREFIXES = ("#", ";", "+ ", "- ", "! ")
-
 
 class FilterRuleError(ValueError):
     """Validation failure with stable CLI exit code."""
@@ -20,7 +18,6 @@ class FilterRuleError(ValueError):
     def __init__(self, message: str, exit_code: int = 5) -> None:
         super().__init__(message)
         self.exit_code = exit_code
-
 
 def validate_pattern(pat: str, label: str = "pattern") -> None:
     """Validate a single rclone glob pattern (controls, modifiers, braces, brackets, length)."""
@@ -42,7 +39,7 @@ def validate_pattern(pat: str, label: str = "pattern") -> None:
     bracket_len = 0
     escaped = False
     # Tracks character count of the current comma-delimited branch at each brace depth.
-    brace_seg_len: List[int] = []
+    brace_seg_len: list[int] = []
 
     for ch in pat:
         if escaped:
@@ -116,12 +113,11 @@ def validate_pattern(pat: str, label: str = "pattern") -> None:
     if in_bracket:
         raise FilterRuleError(f"{label} contains unclosed character class '['", exit_code=5)
 
-
-def parse_raw_patterns(raw: str, label: str = "pattern") -> List[str]:
+def parse_raw_patterns(raw: str, label: str = "pattern") -> list[str]:
     """Split comma/newline-separated glob rules while respecting braces, brackets, and escapes."""
-    items: List[str] = []
+    items: list[str] = []
     for line in raw.splitlines():
-        buf: List[str] = []
+        buf: list[str] = []
         depth = 0
         in_bracket = False
         escaped = False
@@ -186,8 +182,7 @@ def parse_raw_patterns(raw: str, label: str = "pattern") -> List[str]:
         validate_pattern(item, label)
     return items
 
-
-def load_patterns(raw: str, label: str = "pattern") -> List[str]:
+def load_patterns(raw: str, label: str = "pattern") -> list[str]:
     """Load patterns from either a validated JSON string array or a raw comma/newline string."""
     stripped = raw.strip()
     if not stripped:
@@ -211,7 +206,6 @@ def load_patterns(raw: str, label: str = "pattern") -> List[str]:
             return items
     return parse_raw_patterns(raw, label)
 
-
 def compile_filter_file(include_raw: str, exclude_raw: str, filter_path: str) -> bool:
     """Validate include/exclude rules and write an exclusive 0600 rclone --filter-from file."""
     includes = load_patterns(include_raw, "include_patterns")
@@ -232,8 +226,7 @@ def compile_filter_file(include_raw: str, exclude_raw: str, filter_path: str) ->
             fh.write("- **\n")
     return True
 
-
-def main(argv: List[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args:
         sys.stderr.write("Usage: filter_rules.py <validate|compile> ...\n")
@@ -265,7 +258,6 @@ def main(argv: List[str] | None = None) -> int:
     except FilterRuleError as exc:
         sys.stderr.write(f"{exc}\n")
         return exc.exit_code
-
 
 if __name__ == "__main__":
     sys.exit(main())

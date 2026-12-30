@@ -4,31 +4,20 @@
 from __future__ import annotations
 
 import base64
-import contextlib
-import gzip
-import hashlib
-import io
 import json
-import os
 import pathlib
-import stat
-import struct
-import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
-import warnings
-import zipfile
-import zlib
-from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 GUARDRAILS_PATH = SRC_DIR / "guardrails.py"
 
 sys.path.insert(0, str(SRC_DIR))
+
 import guardrails  # noqa: E402
+
 
 def _make_jwt(header: dict, payload: dict, sig_char: str = "c") -> str:
     h = base64.urlsafe_b64encode(json.dumps(header, separators=(",", ":")).encode("utf-8")).rstrip(b"=").decode("ascii")

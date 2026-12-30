@@ -8,7 +8,6 @@ import re
 import unicodedata
 import zipfile
 from pathlib import Path
-from typing import Optional
 
 from .constants import (
     BINARY_MAGICS,
@@ -16,10 +15,9 @@ from .constants import (
     STREAM_CHUNK,
     ZERO_WIDTH_BYTES_RE,
     ZERO_WIDTH_RE,
-    ZW_UTF16_GUARDS,
     ZW_UTF8_GUARDS,
+    ZW_UTF16_GUARDS,
 )
-
 
 def safe_log_str(value: str) -> str:
     """Escape control characters/newlines and neutralize leading GitHub Actions '::' commands."""
@@ -28,13 +26,11 @@ def safe_log_str(value: str) -> str:
         cleaned = "\\" + cleaned
     return cleaned
 
-
 def format_display_path(rel_path: str, show_names: bool) -> str:
     if show_names:
         return safe_log_str(rel_path)
     digest = hashlib.sha256(rel_path.encode("utf-8", errors="replace")).hexdigest()[:8]
     return f"<redacted:{digest}>"
-
 
 def parse_bool(value: str, default: bool = False) -> bool:
     cleaned = (value or "").strip().lower()
@@ -45,7 +41,6 @@ def parse_bool(value: str, default: bool = False) -> bool:
     if cleaned == "false":
         return False
     raise ValueError(f"Invalid boolean value: {value!r}")
-
 
 def sha256_file(fp: Path, chunk_size: int = STREAM_CHUNK) -> str:
     """Compute SHA-256 hex digest using bounded streaming reads."""
@@ -58,7 +53,6 @@ def sha256_file(fp: Path, chunk_size: int = STREAM_CHUNK) -> str:
             digest.update(buf)
     return digest.hexdigest()
 
-
 def decode_zip_name(info: zipfile.ZipInfo) -> str:
     """Decode legacy non-UTF-8 ZIP member names via CP437 -> GBK fallback."""
     name = info.filename
@@ -69,7 +63,6 @@ def decode_zip_name(info: zipfile.ZipInfo) -> str:
         except (UnicodeEncodeError, UnicodeDecodeError):
             pass
     return name.replace("\\", "/")
-
 
 def has_real_binary_evidence(head: bytes) -> bool:
     """Return True only when sample bytes are non-UTF-8 or exceed 10% NUL bytes."""
@@ -83,7 +76,6 @@ def has_real_binary_evidence(head: bytes) -> bool:
         return True
     return False
 
-
 def is_pe_executable(head: bytes) -> bool:
     if len(head) < 64 or head[:2] != b"MZ":
         return False
@@ -95,7 +87,6 @@ def is_pe_executable(head: bytes) -> bool:
         and has_real_binary_evidence(head[e_lfanew + 4 :])
     )
 
-
 def is_id3v2_audio(head: bytes) -> bool:
     return (
         len(head) > 10
@@ -106,7 +97,6 @@ def is_id3v2_audio(head: bytes) -> bool:
         and has_real_binary_evidence(head[10:])
     )
 
-
 def is_gzip_archive(head: bytes) -> bool:
     return (
         len(head) > 10
@@ -116,14 +106,12 @@ def is_gzip_archive(head: bytes) -> bool:
         and has_real_binary_evidence(head[10:])
     )
 
-
 def is_jpeg_image(head: bytes) -> bool:
     if len(head) <= 4 or head[:3] != b"\xff\xd8\xff":
         return False
     marker = head[3]
     valid_marker = (0xE0 <= marker <= 0xEF) or marker in (0xDB, 0xFE, 0xC0, 0xC2, 0xC4, 0xDD)
     return valid_marker and has_real_binary_evidence(head[4:])
-
 
 def is_ascii_magic_binary(head: bytes) -> bool:
     if len(head) > 14 and head[:6] in (b"GIF87a", b"GIF89a"):
@@ -138,7 +126,6 @@ def is_ascii_magic_binary(head: bytes) -> bool:
         return has_real_binary_evidence(head[12:])
     return False
 
-
 def is_known_binary_header(head: bytes) -> bool:
     return (
         head.startswith(BINARY_MAGICS)
@@ -149,8 +136,7 @@ def is_known_binary_header(head: bytes) -> bool:
         or is_ascii_magic_binary(head)
     )
 
-
-def detect_text_encoding(head: bytes) -> Optional[str]:
+def detect_text_encoding(head: bytes) -> str | None:
     if head.startswith(b"\xff\xfe\x00\x00"):
         return "utf-32-le"
     if head.startswith(b"\x00\x00\xfe\xff"):
@@ -211,10 +197,8 @@ def detect_text_encoding(head: bytes) -> Optional[str]:
                 return None
     return "utf-8"
 
-
 def collision_key(value: str) -> str:
     return unicodedata.normalize("NFC", value).casefold()
-
 
 def normalize_for_scan(text: str) -> str:
     if not text:
@@ -223,7 +207,6 @@ def normalize_for_scan(text: str) -> str:
     if "\\u" in cleaned:
         cleaned = JSON_UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), cleaned)
     return cleaned
-
 
 def strip_zero_width_bytes(raw_buf: bytes) -> bytes:
     """Remove UTF-32, UTF-16, and UTF-8 zero-width byte sequences only when lead signatures exist."""

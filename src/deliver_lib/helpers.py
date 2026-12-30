@@ -11,7 +11,6 @@ import stat
 import subprocess
 import sys
 import urllib.parse
-from typing import List, Optional, Tuple
 
 PERMANENT_PROTECTED = frozenset({
     ".git",
@@ -39,7 +38,6 @@ PERMANENT_PROTECTED = frozenset({
     ".gdrive-sync-ignore",
 })
 
-
 def safe_log_str(value: str) -> str:
     cleaned = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     cleaned = re.sub(
@@ -51,14 +49,11 @@ def safe_log_str(value: str) -> str:
         cleaned = "\\" + cleaned
     return cleaned
 
-
 def safe_log_bytes(value: bytes) -> str:
     return safe_log_str(value.decode("utf-8", errors="replace"))
 
-
 def _norm_segment(segment: str) -> str:
     return segment.rstrip(" .").lower()
-
 
 def is_protected_deletion(rel_item: str) -> bool:
     """Return True if a planned deletion hits any permanently protected path (trailing dots/spaces normalized)."""
@@ -73,7 +68,6 @@ def is_protected_deletion(rel_item: str) -> bool:
             return True
     return False
 
-
 def stream_sha256(path: str) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as sf:
@@ -84,20 +78,18 @@ def stream_sha256(path: str) -> str:
             digest.update(buf)
     return digest.hexdigest()
 
-
 def derive_pr_branch(is_root: bool, subdir: str) -> str:
     if is_root:
         return "sync/gdrive-root"
     if subdir == "inbox/gdrive":
         return "sync/gdrive"
     slug = re.sub(r"[^a-z0-9_-]+", "-", subdir.lower()).strip("-_.")
-    digest = hashlib.sha256(subdir.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha256(subdir.encode()).hexdigest()[:8]
     if not slug:
         return f"sync/gdrive-{digest}"
     if slug == subdir.lower().replace("/", "-") and len(slug) <= 48:
         return f"sync/gdrive-{slug}"
     return f"sync/gdrive-{slug[:40].rstrip('-_.')}-{digest}"
-
 
 def count_stage(stage_dir: str) -> int:
     """Validate STAGE_DIR entries (no symlinks/special files, no .git/.github) and return regular file count."""
@@ -123,7 +115,6 @@ def count_stage(stage_dir: str) -> int:
             count += 1
     return count
 
-
 def check_symlink_ancestors(repo_real: str, clean_subdir: str) -> None:
     """Reject any symlink segment along clean_subdir inside repo_real."""
     cur = repo_real
@@ -134,7 +125,6 @@ def check_symlink_ancestors(repo_real: str, clean_subdir: str) -> None:
         if stat.S_ISLNK(os.lstat(cur).st_mode):
             sys.stderr.write(f"target_subdir traverses symlink segment: {part}\n")
             raise SystemExit(1)
-
 
 def check_ignored_conflicts(
     stage_dir: str,
@@ -159,7 +149,7 @@ def check_ignored_conflicts(
         sys.stderr.write("git ls-files ignored check failed.\n")
         raise SystemExit(2)
 
-    ignored_items: List[bytes] = []
+    ignored_items: list[bytes] = []
     for raw in proc.stdout.split(b"\0"):
         if not raw:
             continue
@@ -193,7 +183,7 @@ def check_ignored_conflicts(
         for idx in range(1, len(parts)):
             ignored_dirs.add(b"/".join(parts[:idx]))
 
-    conflicts: List[bytes] = []
+    conflicts: list[bytes] = []
     for dirpath, _dirnames, filenames in os.walk(stage_b, followlinks=False):
         for fn in filenames:
             full = os.path.join(dirpath, fn)
@@ -218,7 +208,6 @@ def check_ignored_conflicts(
                 sys.stderr.write(f"  - conflict: {safe_log_bytes(item)}\n")
         raise SystemExit(1)
 
-
 def compute_snapshot_meta(
     clean_subdir: str,
     target_dir: str,
@@ -231,47 +220,47 @@ def compute_snapshot_meta(
     base_branch: str,
     push_mode: str,
     pr_branch: str,
-) -> Tuple[int, str]:
+) -> tuple[int, str]:
     """Compute the full-state 64-hex mirror-delete snapshot hash binding state, modes, and deletions."""
     target_abs = os.path.abspath(target_dir)
     stage_abs = os.path.abspath(stage_dir)
 
     dels = set()
-    with open(dry_run_path, "r", encoding="utf-8", errors="replace") as fh:
+    with open(dry_run_path, encoding="utf-8", errors="replace") as fh:
         for raw in fh:
             line = raw.rstrip("\r\n")
             if line.startswith("*deleting   "):
                 dels.add(line[12:])
-    del_lines = sorted(dels, key=lambda s: s.encode("utf-8"))
+    del_lines = sorted(dels, key=lambda s: s.encode())
 
     with open(del_list_path, "w", encoding="utf-8") as out_fh:
         for item in del_lines:
             out_fh.write(item + "\n")
 
-    staged: List[Tuple[str, str]] = []
+    staged: list[tuple[str, str]] = []
     for dirpath, dirnames, filenames in os.walk(stage_abs, followlinks=False):
         dirnames.sort()
         for fname in sorted(filenames):
             full = os.path.join(dirpath, fname)
             rel = os.path.relpath(full, stage_abs).replace(os.sep, "/")
             staged.append((rel, full))
-    staged.sort(key=lambda pair: pair[0].encode("utf-8"))
+    staged.sort(key=lambda pair: pair[0].encode())
 
     h = hashlib.sha256()
     h.update(b"base_head\0" + base_head_sha.strip().encode("ascii") + b"\n")
-    h.update(b"base_branch\0" + base_branch.strip().encode("utf-8") + b"\n")
-    h.update(b"push_mode\0" + push_mode.strip().encode("utf-8") + b"\n")
-    h.update(b"pr_branch\0" + pr_branch.strip().encode("utf-8") + b"\n")
-    h.update(b"target_subdir\0" + clean_subdir.encode("utf-8") + b"\n")
+    h.update(b"base_branch\0" + base_branch.strip().encode() + b"\n")
+    h.update(b"push_mode\0" + push_mode.strip().encode() + b"\n")
+    h.update(b"pr_branch\0" + pr_branch.strip().encode() + b"\n")
+    h.update(b"target_subdir\0" + clean_subdir.encode() + b"\n")
     h.update(b"staged\0")
     for rel, full in staged:
         st = os.lstat(full)
         mode = stat.S_IMODE(st.st_mode)
         if stat.S_ISLNK(st.st_mode):
-            h.update(f"symlink\0{rel}\0{mode:04o}\0".encode("utf-8"))
+            h.update(f"symlink\0{rel}\0{mode:04o}\0".encode())
             h.update(os.readlink(full).encode("utf-8", errors="surrogateescape") + b"\n")
         else:
-            h.update(f"file\0{rel}\0{mode:04o}\0".encode("utf-8"))
+            h.update(f"file\0{rel}\0{mode:04o}\0".encode())
             h.update(stream_sha256(full).encode("ascii") + b"\n")
 
     h.update(b"deletions\0")
@@ -299,23 +288,22 @@ def compute_snapshot_meta(
         st = os.lstat(full)
         mode = stat.S_IMODE(st.st_mode)
         if stat.S_ISLNK(st.st_mode):
-            h.update(f"symlink\0{item}\0".encode("utf-8"))
+            h.update(f"symlink\0{item}\0".encode())
             h.update(os.readlink(full).encode("utf-8", errors="surrogateescape") + b"\n")
         elif stat.S_ISDIR(st.st_mode):
-            h.update(f"dir\0{item}\0{mode:04o}\n".encode("utf-8"))
+            h.update(f"dir\0{item}\0{mode:04o}\n".encode())
         elif stat.S_ISREG(st.st_mode):
-            h.update(f"file\0{item}\0{mode:04o}\0".encode("utf-8"))
+            h.update(f"file\0{item}\0{mode:04o}\0".encode())
             h.update(stream_sha256(full).encode("ascii") + b"\n")
         else:
-            h.update(f"other\0{item}\0{stat.S_IFMT(st.st_mode)}\0{mode:04o}\n".encode("utf-8"))
+            h.update(f"other\0{item}\0{stat.S_IFMT(st.st_mode)}\0{mode:04o}\n".encode())
 
     return len(del_lines), h.hexdigest()
 
-
-def collect_dry_stats(dry_run_path: str) -> Tuple[int, int]:
+def collect_dry_stats(dry_run_path: str) -> tuple[int, int]:
     added = 0
     updated = 0
-    with open(dry_run_path, "r", encoding="utf-8", errors="replace") as fh:
+    with open(dry_run_path, encoding="utf-8", errors="replace") as fh:
         for raw in fh:
             line = raw.rstrip("\r\n")
             if len(line) < 12 or line.startswith("*deleting   "):
@@ -328,9 +316,8 @@ def collect_dry_stats(dry_run_path: str) -> Tuple[int, int]:
                     updated += 1
     return added, updated
 
-
 def format_del_preview(total: int, del_list_path: str) -> str:
-    with open(del_list_path, "r", encoding="utf-8", errors="replace") as fh:
+    with open(del_list_path, encoding="utf-8", errors="replace") as fh:
         lines = [
             re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group(0)):02x}", r.rstrip("\r\n"))
             for r in fh
@@ -344,7 +331,6 @@ def format_del_preview(total: int, del_list_path: str) -> str:
     out.append(fence)
     return "\n".join(out)
 
-
 def filter_stage_paths(
     stage_dir: str,
     is_root: bool,
@@ -355,7 +341,7 @@ def filter_stage_paths(
     """Filter untracked .gitignore hits (bytes-safe) and write NUL-separated literal pathspecs."""
     stage_b = os.fsencode(os.path.abspath(stage_dir))
     subdir_b = os.fsencode(clean_subdir)
-    repo_paths: List[bytes] = []
+    repo_paths: list[bytes] = []
     for dirpath, dirnames, filenames in os.walk(stage_b, followlinks=False):
         dirnames.sort()
         for fname in sorted(filenames):
@@ -396,11 +382,10 @@ def filter_stage_paths(
             out_fh.write(p + b"\0")
     return len(ignored)
 
-
-def parse_labels(raw: str, out_path: Optional[str] = None) -> List[str]:
+def parse_labels(raw: str, out_path: str | None = None) -> list[str]:
     """Parse PR labels from JSON array or comma-separated string; reject control characters."""
     stripped = raw.strip()
-    labels: Optional[List[str]] = None
+    labels: list[str] | None = None
     if stripped.startswith("["):
         try:
             parsed = json.loads(stripped)
@@ -419,12 +404,10 @@ def parse_labels(raw: str, out_path: Optional[str] = None) -> List[str]:
                 fh.write(lbl + "\n")
     return labels
 
-
 def _parse_bool(val: str) -> bool:
     return val.strip().lower() == "true"
 
-
-def main(argv: List[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args:
         sys.stderr.write("Usage: helpers.py <subcommand> ...\n")
@@ -512,7 +495,6 @@ def main(argv: List[str] | None = None) -> int:
 
     sys.stderr.write(f"Unknown subcommand: {cmd}\n")
     return 2
-
 
 if __name__ == "__main__":
     sys.exit(main())

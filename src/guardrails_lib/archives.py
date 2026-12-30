@@ -7,7 +7,6 @@ import stat
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
-from typing import Optional, Tuple
 
 from .constants import (
     DEFAULT_MAX_ZIP_ENTRIES,
@@ -47,9 +46,9 @@ from .paths import (
 )
 from .secrets import check_deadline
 from .zip_preflight import (  # noqa: F401
-    ScanBudget,
     _VALID_ZIP_METHODS,
     _ZIP_SNIFF_OVERLAP,
+    ScanBudget,
     _check_metadata_budget,
     _fileobj_has_unsupported_archive,
     _is_plausible_cd_header,
@@ -74,7 +73,7 @@ def safe_extract_zip(
     dest_dir: Path,
     stage_root: Path,
     staged_exact: dict[str, str],
-    staged_lower: dict[str, Tuple[str, str]],
+    staged_lower: dict[str, tuple[str, str]],
     staged_dirs_lower: dict[str, str],
     *,
     max_staged_files: int,
@@ -86,9 +85,9 @@ def safe_extract_zip(
     allow_build_config_files: bool = False,
     show_names: bool,
     extracted_total: int,
-    deadline: Optional[float] = None,
-    budget: Optional[ScanBudget] = None,
-) -> Tuple[int, int, int, int]:
+    deadline: float | None = None,
+    budget: ScanBudget | None = None,
+) -> tuple[int, int, int, int]:
     """Safely extract a ZIP archive with preflight EOCD check, streaming limits, and security checks."""
     dest_resolved = dest_dir.resolve()
     stage_resolved = stage_root.resolve()

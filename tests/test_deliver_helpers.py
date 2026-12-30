@@ -18,8 +18,9 @@ DELIVER_LIB_DIR = SRC_DIR / "deliver_lib"
 sys.path.insert(0, str(SRC_DIR))
 sys.path.insert(0, str(DELIVER_LIB_DIR))
 
-import filter_rules  # noqa: E402
 import helpers  # noqa: E402
+
+import filter_rules  # noqa: E402
 
 
 class DeliverHelpersTestSuite(unittest.TestCase):

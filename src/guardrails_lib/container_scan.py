@@ -12,8 +12,8 @@ import tarfile
 import tempfile
 import zipfile
 import zlib
-from pathlib import PurePosixPath, Path
-from typing import IO, List, Optional, Tuple
+from pathlib import Path, PurePosixPath
+from typing import IO
 
 from .constants import (
     BIN_CHUNK_OVERLAP,
@@ -31,8 +31,8 @@ from .encoding import decode_zip_name, is_gzip_archive
 from .paths import has_permanent_protected_part
 from .secrets import check_deadline, scan_binary_runs, scan_fileobj_for_secrets, scan_text_for_hits
 from .zip_preflight import (
-    ScanBudget,
     _ZIP_SNIFF_OVERLAP,
+    ScanBudget,
     _fileobj_has_unsupported_archive,
     _preflight_zip_fileobj,
     _read_at,
@@ -42,6 +42,7 @@ from .zip_preflight import (
     is_zip_like_fileobj,
 )
 
+
 def _spool_file_range(
     fh: IO[bytes],
     start: int,
@@ -49,7 +50,7 @@ def _spool_file_range(
     rel_disp: str,
     *,
     max_single_bytes: int,
-    deadline: Optional[float] = None,
+    deadline: float | None = None,
 ) -> tempfile.SpooledTemporaryFile[bytes]:
     """Copy [start, start + length) in STREAM_CHUNK pieces into a 1 MiB-spooled temp file."""
     if length > max_single_bytes:
@@ -77,15 +78,14 @@ def _spool_file_range(
         spool.close()
         raise
 
-
 def _try_parse_stream_tlvs(
     fh: IO[bytes],
     start: int,
     length: int,
     *,
     max_entries: int,
-    deadline: Optional[float] = None,
-) -> Optional[List[Tuple[int, int]]]:
+    deadline: float | None = None,
+) -> list[tuple[int, int]] | None:
     """Zero-copy probe for APPNOTE 4.4.14 (<HI) or standard (<HH) TLV records filling length exactly."""
     if length <= 0:
         return None
@@ -93,7 +93,7 @@ def _try_parse_stream_tlvs(
     for fmt, hdr_size in (("<HI", 6), ("<HH", 4)):
         pos = start
         count = 0
-        out: List[Tuple[int, int]] = []
+        out: list[tuple[int, int]] = []
         valid = True
         while pos < end:
             check_deadline(deadline)
@@ -116,14 +116,13 @@ def _try_parse_stream_tlvs(
             return out
     return None
 
-
 def _range_contains_any(
     fh: IO[bytes],
     start: int,
     length: int,
-    needles: Tuple[bytes, ...],
+    needles: tuple[bytes, ...],
     *,
-    deadline: Optional[float] = None,
+    deadline: float | None = None,
 ) -> bool:
     remaining = length
     offset = start
@@ -144,19 +143,17 @@ def _range_contains_any(
         tail = buf[-_ZIP_SNIFF_OVERLAP:] if len(buf) > _ZIP_SNIFF_OVERLAP else buf
     return False
 
-
-def _merge_hits(target: List[str], incoming: List[str]) -> None:
+def _merge_hits(target: list[str], incoming: list[str]) -> None:
     for item in incoming:
         if item not in target:
             target.append(item)
-
 
 def _scan_embedded_container_range(
     fh: IO[bytes],
     range_start: int,
     range_len: int,
     rel_disp: str,
-    hits: List[str],
+    hits: list[str],
     *,
     depth: int,
     max_single_bytes: int,
@@ -236,13 +233,12 @@ def _scan_embedded_container_range(
     finally:
         spool.close()
 
-
 def _probe_embedded_gzip_range(
     fh: IO[bytes],
     gz_abs: int,
     range_end: int,
     rel_disp: str,
-    hits: List[str],
+    hits: list[str],
     *,
     depth: int,
     max_single_bytes: int,
@@ -326,12 +322,11 @@ def _probe_embedded_gzip_range(
     finally:
         out_spool.close()
 
-
-def _merge_spans(spans: List[Tuple[int, int]]) -> Tuple[List[int], List[int]]:
+def _merge_spans(spans: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
     if not spans:
         return [], []
     ordered = sorted(spans)
-    merged: List[Tuple[int, int]] = [ordered[0]]
+    merged: list[tuple[int, int]] = [ordered[0]]
     for lo, hi in ordered[1:]:
         prev_lo, prev_hi = merged[-1]
         if lo <= prev_hi:
@@ -341,20 +336,18 @@ def _merge_spans(spans: List[Tuple[int, int]]) -> Tuple[List[int], List[int]]:
             merged.append((lo, hi))
     return [lo for lo, _ in merged], [hi for _, hi in merged]
 
-
-def _pos_in_spans(pos: int, starts: List[int], ends: List[int]) -> bool:
+def _pos_in_spans(pos: int, starts: list[int], ends: list[int]) -> bool:
     if not starts:
         return False
     idx = bisect.bisect_right(starts, pos) - 1
     return idx >= 0 and pos < ends[idx]
-
 
 def _collect_gz_candidates(
     buf: bytes,
     buf_base: int,
     range_start: int,
     seen: set[int],
-    out: List[int],
+    out: list[int],
     *,
     label: str = "metadata",
 ) -> None:
@@ -375,13 +368,12 @@ def _collect_gz_candidates(
                     )
         s_idx = pos + 1
 
-
 def _scan_stream_range(
     fh: IO[bytes],
     start: int,
     length: int,
     rel_disp: str,
-    hits: List[str],
+    hits: list[str],
     *,
     depth: int,
     max_single_bytes: int,
@@ -401,7 +393,7 @@ def _scan_stream_range(
     tail = b""
     has_zip_sig = False
     seen_gz: set[int] = set()
-    gz_candidates: List[int] = []
+    gz_candidates: list[int] = []
     while remaining > 0:
         check_deadline(budget.deadline)
         to_read = min(CHUNK_BYTES, remaining)
@@ -449,7 +441,7 @@ def _scan_stream_range(
             return
 
     # 2. Zero-copy APPNOTE 4.4.14 (<HI) or standard (<HH) TLV framing scan.
-    scanned_spans: List[Tuple[int, int]] = []
+    scanned_spans: list[tuple[int, int]] = []
     tlvs = _try_parse_stream_tlvs(fh, start, length, max_entries=budget.max_entries, deadline=budget.deadline)
     if tlvs is not None:
         for pay_start, pay_len in tlvs:
@@ -538,12 +530,11 @@ def _spool_member_stream(
         spool.close()
         raise
 
-
 def _inspect_spooled_stream(
     spool: IO[bytes],
     member_name: str,
     rel_disp: str,
-    hits: List[str],
+    hits: list[str],
     *,
     depth: int,
     max_single_bytes: int,
@@ -596,12 +587,11 @@ def _inspect_spooled_stream(
         )
         _merge_hits(hits, nested_hits)
 
-
 def _inspect_member_stream(
     src: IO[bytes],
     member_name: str,
     rel_disp: str,
-    hits: List[str],
+    hits: list[str],
     *,
     depth: int,
     max_single_bytes: int,
@@ -621,11 +611,10 @@ def _inspect_member_stream(
     finally:
         spool.close()
 
-
 def _scan_metadata_bytes(
     raw: bytes,
     rel_disp: str,
-    hits: List[str],
+    hits: list[str],
     *,
     depth: int,
     max_single_bytes: int,
@@ -671,7 +660,7 @@ def _scan_metadata_bytes(
                 budget=budget,
             ):
                 return raw.startswith(ZIP_MAGICS)
-        scanned_spans: List[Tuple[int, int]] = []
+        scanned_spans: list[tuple[int, int]] = []
         has_zip_sig = b"PK\x03\x04" in raw or b"PK\x05\x06" in raw or b"PK\x06\x07" in raw
         tlvs = _try_parse_stream_tlvs(bio, 0, len(raw), max_entries=budget.max_entries, deadline=budget.deadline)
         if tlvs is not None:
@@ -710,7 +699,7 @@ def _scan_metadata_bytes(
                 budget=budget,
             ):
                 return True
-        gz_candidates: List[int] = []
+        gz_candidates: list[int] = []
         _collect_gz_candidates(raw, 0, 0, set(), gz_candidates, label=rel_disp)
         span_starts, span_ends = _merge_spans(scanned_spans)
         for gz_abs in gz_candidates:
@@ -729,7 +718,6 @@ def _scan_metadata_bytes(
             )
     return False
 
-
 def _scan_office_zip_fileobj(
     fh: IO[bytes],
     rel_disp: str,
@@ -737,13 +725,13 @@ def _scan_office_zip_fileobj(
     depth: int,
     max_single_bytes: int,
     budget: ScanBudget,
-) -> List[str]:
+) -> list[str]:
     if depth > MAX_CONTAINER_DEPTH:
         raise GuardrailError(
             f"[DISGUISED_ARCHIVE] Container nesting depth exceeded limit ({MAX_CONTAINER_DEPTH}): {rel_disp}",
             error_code="DISGUISED_ARCHIVE",
         )
-    hits: List[str] = []
+    hits: list[str] = []
 
     def _on_metadata(blob: bytes) -> None:
         _scan_metadata_bytes(
@@ -755,7 +743,7 @@ def _scan_office_zip_fileobj(
             budget=budget,
         )
 
-    def _on_extra(raw_extra: bytes, tlvs: List[Tuple[int, bytes]]) -> None:
+    def _on_extra(raw_extra: bytes, tlvs: list[tuple[int, bytes]]) -> None:
         found_zip_tlv = False
         payload_bytes = 0
         for _hdr_id, payload in tlvs:
@@ -875,7 +863,6 @@ def _scan_office_zip_fileobj(
         ) from exc
     return hits
 
-
 def scan_office_zip_readonly(
     zip_path: Path,
     rel_disp: str,
@@ -883,10 +870,10 @@ def scan_office_zip_readonly(
     max_zip_entries: int,
     max_single_bytes: int,
     max_unzip_total: int,
-    deadline: Optional[float],
+    deadline: float | None,
     depth: int = 1,
-    budget: Optional[ScanBudget] = None,
-) -> List[str]:
+    budget: ScanBudget | None = None,
+) -> list[str]:
     active_budget = budget or ScanBudget(
         max_bytes=max_unzip_total, max_entries=max_zip_entries, deadline=deadline
     )
@@ -899,7 +886,6 @@ def scan_office_zip_readonly(
             budget=active_budget,
         )
 
-
 def _scan_tar_or_gzip_fileobj(
     fh: IO[bytes],
     rel_disp: str,
@@ -908,13 +894,13 @@ def _scan_tar_or_gzip_fileobj(
     depth: int,
     max_single_bytes: int,
     budget: ScanBudget,
-) -> List[str]:
+) -> list[str]:
     if depth > MAX_CONTAINER_DEPTH:
         raise GuardrailError(
             f"[DISGUISED_ARCHIVE] Container nesting depth exceeded limit ({MAX_CONTAINER_DEPTH}): {rel_disp}",
             error_code="DISGUISED_ARCHIVE",
         )
-    hits: List[str] = []
+    hits: list[str] = []
     if is_tar:
         try:
             fh.seek(0)
@@ -990,7 +976,6 @@ def _scan_tar_or_gzip_fileobj(
             ) from exc
     return hits
 
-
 def scan_tar_or_gzip_readonly(
     fp: Path,
     rel_disp: str,
@@ -999,10 +984,10 @@ def scan_tar_or_gzip_readonly(
     max_zip_entries: int,
     max_single_bytes: int,
     max_unzip_total: int,
-    deadline: Optional[float],
+    deadline: float | None,
     depth: int = 1,
-    budget: Optional[ScanBudget] = None,
-) -> List[str]:
+    budget: ScanBudget | None = None,
+) -> list[str]:
     active_budget = budget or ScanBudget(
         max_bytes=max_unzip_total, max_entries=max_zip_entries, deadline=deadline
     )
