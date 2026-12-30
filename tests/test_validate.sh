@@ -320,4 +320,44 @@ if ! printf '%s\n' "${CONFIRM_INJ_LOG}" | grep -Fq '%25bad'; then
 fi
 echo "[PASS] m14-confirm-mirror-delete-sanitized"
 
+# 19. Task #34: Prerequisite host command checks
+make_min_bin() {
+  local dir="$1"
+  shift
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  local skip=" $* "
+  local tool src
+  for tool in bash python3 grep sed tr awk cut cat rm dirname env printf mkdir ls head tail sort wc curl unzip git rsync gh; do
+    case "${skip}" in
+      *" ${tool} "*) continue ;;
+    esac
+    if src="$(command -v "${tool}" 2>/dev/null)"; then
+      ln -sf "${src}" "${dir}/${tool}"
+    fi
+  done
+}
+
+MINBIN="${TMP_DIR}/minbin"
+make_min_bin "${MINBIN}" curl
+assert_fail "prereq-missing-curl" "Required command 'curl'" "INVALID_INPUT" PATH="${MINBIN}"
+
+make_min_bin "${MINBIN}" rsync
+assert_fail "prereq-missing-rsync-when-not-dry-run" "Required command 'rsync'" "INVALID_INPUT" \
+  PATH="${MINBIN}" RAW_DRY_RUN="false"
+
+make_min_bin "${MINBIN}" gh
+assert_fail "prereq-missing-gh-when-pr-mode" "Required command 'gh'" "INVALID_INPUT" \
+  PATH="${MINBIN}" RAW_PUSH_MODE="pr" RAW_DRY_RUN="false"
+
+make_min_bin "${MINBIN}" git rsync gh
+run_validate PATH="${MINBIN}" RAW_PUSH_MODE="pr" RAW_DRY_RUN="true" >/dev/null
+grep -q '^dry_run=true$' "${TMP_DIR}/out.txt"
+echo "[PASS] task34-prereq-host-command-checks"
+
+# 20. Task #34: .gdrive-sync-ignore blocked as target_subdir
+assert_fail "protected-gdrive-sync-ignore-target-subdir" "protected directory" "PROTECTED_PATH_BLOCKED" \
+  INPUT_TARGET_SUBDIR=".gdrive-sync-ignore"
+echo "[PASS] task34-gdrive-sync-ignore-subdir-blocked"
+
 echo "All validate.sh tests passed."

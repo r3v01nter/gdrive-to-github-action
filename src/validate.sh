@@ -83,6 +83,10 @@ mask_secret() {
   printf '::add-mask::%s\n' "${escaped}"
 }
 
+if ! command -v python3 >/dev/null 2>&1; then
+  fail_with "INVALID_INPUT" "Missing required command 'python3' on runner."
+fi
+
 if [ -n "${GDRIVE_ACCESS_TOKEN:-}" ]; then
   mask_secret "${GDRIVE_ACCESS_TOKEN}"
 fi
@@ -216,6 +220,22 @@ if [ "${CLEAN_PUSH_MODE}" != "direct" ] && [ "${CLEAN_PUSH_MODE}" != "pr" ]; the
   fail_with "INVALID_INPUT" "Invalid push_mode='${CLEAN_PUSH_MODE}' (expected 'direct' or 'pr')."
 fi
 
+for req_cmd in curl unzip; do
+  if ! command -v "${req_cmd}" >/dev/null 2>&1; then
+    fail_with "INVALID_INPUT" "Missing required command '${req_cmd}' on runner."
+  fi
+done
+if [ "${DRY_RUN}" != "true" ]; then
+  for req_cmd in git rsync; do
+    if ! command -v "${req_cmd}" >/dev/null 2>&1; then
+      fail_with "INVALID_INPUT" "Missing required command '${req_cmd}' on runner (required when dry_run=false)."
+    fi
+  done
+  if [ "${CLEAN_PUSH_MODE}" = "pr" ] && ! command -v gh >/dev/null 2>&1; then
+    fail_with "INVALID_INPUT" "Missing required command 'gh' on runner (required when push_mode=pr and dry_run=false)."
+  fi
+fi
+
 CLEAN_EXEMPT="$(printf '%s' "${RAW_EXEMPT_GH_SHA256:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 if [ -n "${CLEAN_EXEMPT}" ]; then
   IFS=',' read -r -a EXEMPT_ARR <<< "${CLEAN_EXEMPT}"
@@ -295,7 +315,7 @@ else
     fail_with "INVALID_INPUT" "Invalid target_subdir containing '..': ${CLEAN_SUBDIR}"
   fi
   CLEAN_SUBDIR_LOWER="$(printf '%s' "${CLEAN_SUBDIR}" | tr '[:upper:]' '[:lower:]')"
-  if printf '%s' "${CLEAN_SUBDIR_LOWER}" | grep -Eq '(^|/)(\.git|\.github|\.gitea|\.forgejo|\.buildkite|\.vscode|\.devcontainer|\.idea|\.husky|\.githooks|\.direnv|\.circleci|\.zed|\.gitconfig|\.lldbinit|\.pre-commit-config\.yaml|\.gitlab-ci\.yml|jenkinsfile)(/|$)' || \
+  if printf '%s' "${CLEAN_SUBDIR_LOWER}" | grep -Eq '(^|/)(\.git|\.github|\.gitea|\.forgejo|\.buildkite|\.vscode|\.devcontainer|\.idea|\.husky|\.githooks|\.direnv|\.circleci|\.zed|\.gitconfig|\.lldbinit|\.pre-commit-config\.yaml|\.gitlab-ci\.yml|jenkinsfile|\.gdrive-sync-ignore)(/|$)' || \
      printf '%s' "${CLEAN_SUBDIR_LOWER}" | grep -Eq '\.code-workspace(/|$)' || \
      printf '%s' "${CLEAN_SUBDIR_LOWER}" | grep -Eq '(^|/)\.pip/pip\.conf(/|$)'; then
     fail_with "PROTECTED_PATH_BLOCKED" "target_subdir cannot point into protected directory: ${CLEAN_SUBDIR}"

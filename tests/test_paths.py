@@ -360,6 +360,23 @@ class PathsTestSuite(GuardrailsTestBase):
                     self._run_case(setup_w)
                 self.assertEqual(ctx3.exception.error_code, "WINDOWS_UNSAFE_FILENAME")
 
+    def test_upstream_gdrive_sync_ignore_blocked_loose_and_in_zip(self):
+        def setup_loose(raw: pathlib.Path, target: pathlib.Path):
+            (raw / ".gdrive-sync-ignore").write_text("secret:*:*.md\n", encoding="utf-8")
+            (raw / "note.md").write_text("ok\n", encoding="utf-8")
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx1:
+            self._run_case(setup_loose)
+        self.assertEqual(ctx1.exception.error_code, "PROTECTED_PATH_BLOCKED")
+
+        def setup_zip(raw: pathlib.Path, target: pathlib.Path):
+            with zipfile.ZipFile(raw / "bundle.zip", "w") as zf:
+                zf.writestr("sub/.gdrive-sync-ignore", "secret:*:*.md\n")
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx2:
+            self._run_case(setup_zip)
+        self.assertEqual(ctx2.exception.error_code, "PROTECTED_PATH_BLOCKED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,7 @@ PERMANENT_PROTECTED_NAMES = frozenset({
     "jenkinsfile",
     ".circleci",
     ".zed",
+    ".gdrive-sync-ignore",
 })
 
 # AI agent instruction & MCP config directories/filenames blocked by default to prevent

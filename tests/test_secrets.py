@@ -633,6 +633,152 @@ class SecretsTestSuite(GuardrailsTestBase):
         guardrails.scan_text_for_hits(FAKE_JWT, jwt_hits)
         self.assertIn("JWT", jwt_hits)
 
+    def test_gdrive_sync_ignore_allows_scoped_content_secret_with_warning(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            repo = td_p / "repo"
+            target = repo / "inbox" / "gdrive"
+            raw = td_p / "raw"
+            stage = td_p / "stage"
+            target.mkdir(parents=True)
+            raw.mkdir()
+
+            # 1) Specific rule + target_subdir-relative glob + repo-root-relative glob
+            (repo / ".gdrive-sync-ignore").write_text(
+                "\n".join([
+                    "# allow synthetic fixtures only",
+                    "secret:GENERIC_SECRET_ASSIGNMENT:docs/fixtures/*.md",
+                    "secret:*:inbox/gdrive/tests/fixtures/synthetic.txt",
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+            (raw / "docs" / "fixtures").mkdir(parents=True)
+            (raw / "docs" / "fixtures" / "nested").mkdir(parents=True)
+            (raw / "tests" / "fixtures").mkdir(parents=True)
+            generic_line = "api_" + "key" + " = " + '"' + "A9kLm2Qp7Zx4Wv8Tn3Ry6Bj1" + '"\n'
+            (raw / "docs" / "fixtures" / "sample.md").write_text(generic_line, encoding="utf-8")
+            (raw / "tests" / "fixtures" / "synthetic.txt").write_text(f"tok={FAKE_GH}\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                res = guardrails.run_guardrails(
+                    raw, stage, target, repo_root=repo, debug_listing=True
+                )
+            self.assertEqual(res.staged_count, 2)
+            out = buf.getvalue()
+            self.assertIn(
+                "::warning::Ignore rule applied (.gdrive-sync-ignore): GENERIC_SECRET_ASSIGNMENT on docs/fixtures/sample.md",
+                out,
+            )
+            self.assertIn(
+                "::warning::Ignore rule applied (.gdrive-sync-ignore): GITHUB_TOKEN on tests/fixtures/synthetic.txt",
+                out,
+            )
+
+            # 2) Public repo redacts filenames in warning when debug_listing=False
+            buf_pub = io.StringIO()
+            with contextlib.redirect_stdout(buf_pub):
+                guardrails.run_guardrails(
+                    raw, stage, target, repo_root=repo, debug_listing=False, is_private_repo=False
+                )
+            self.assertIn("::warning::Ignore rule applied (.gdrive-sync-ignore): GITHUB_TOKEN on ", buf_pub.getvalue())
+            self.assertNotIn("synthetic.txt", buf_pub.getvalue())
+
+            # 3) '*' must NOT cross '/' (docs/fixtures/*.md does not match docs/fixtures/nested/x.md)
+            (raw / "docs" / "fixtures" / "nested" / "x.md").write_text(generic_line, encoding="utf-8")
+            with self.assertRaises(guardrails.GuardrailError) as ctx_nest:
+                guardrails.run_guardrails(raw, stage, target, repo_root=repo, debug_listing=True)
+            self.assertEqual(ctx_nest.exception.error_code, "SECRET_DETECTED")
+
+    def test_gdrive_sync_ignore_cannot_exempt_protected_env_disguised_or_embedded_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            repo = td_p / "repo"
+            target = repo / "inbox" / "gdrive"
+            target.mkdir(parents=True)
+            (repo / ".gdrive-sync-ignore").write_text(
+                "\n".join([
+                    "secret:*:.github/workflows/x.yml",
+                    "secret:*:.env",
+                    "secret:*:disguised.md",
+                    "secret:*:bundle.docx",
+                    "secret:SENSITIVE_EMBEDDED_NAME:bundle.docx",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            # a) Protected path
+            raw_a = td_p / "raw_a"
+            (raw_a / ".github" / "workflows").mkdir(parents=True)
+            (raw_a / ".github" / "workflows" / "x.yml").write_text("name: x\n", encoding="utf-8")
+            with self.assertRaises(guardrails.GuardrailError) as ctx_a:
+                guardrails.run_guardrails(raw_a, td_p / "stage_a", target, repo_root=repo)
+            self.assertEqual(ctx_a.exception.error_code, "PROTECTED_PATH_BLOCKED")
+
+            # b) Sensitive credential filename (.env)
+            raw_b = td_p / "raw_b"
+            raw_b.mkdir()
+            (raw_b / ".env").write_text("FOO=bar\n", encoding="utf-8")
+            with self.assertRaises(guardrails.GuardrailError) as ctx_b:
+                guardrails.run_guardrails(raw_b, td_p / "stage_b", target, repo_root=repo)
+            self.assertEqual(ctx_b.exception.error_code, "SECRET_DETECTED")
+
+            # c) Disguised ZIP (.md carrying ZIP structure)
+            raw_c = td_p / "raw_c"
+            raw_c.mkdir()
+            with zipfile.ZipFile(raw_c / "disguised.md", "w") as zf:
+                zf.writestr("a.txt", "hello\n")
+            with self.assertRaises(guardrails.GuardrailError) as ctx_c:
+                guardrails.run_guardrails(raw_c, td_p / "stage_c", target, repo_root=repo)
+            self.assertEqual(ctx_c.exception.error_code, "DISGUISED_ARCHIVE")
+
+            # d) Embedded sensitive filename inside Office ZIP (.docx containing .env)
+            raw_d = td_p / "raw_d"
+            raw_d.mkdir()
+            with zipfile.ZipFile(raw_d / "bundle.docx", "w") as zf:
+                zf.writestr(".env", "OK=1\n")
+            with self.assertRaises(guardrails.GuardrailError) as ctx_d:
+                guardrails.run_guardrails(raw_d, td_p / "stage_d", target, repo_root=repo)
+            self.assertEqual(ctx_d.exception.error_code, "SECRET_DETECTED")
+
+    def test_gdrive_sync_ignore_rejects_symlink_and_invalid_syntax(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            repo = td_p / "repo"
+            target = repo / "inbox" / "gdrive"
+            raw = td_p / "raw"
+            target.mkdir(parents=True)
+            raw.mkdir()
+            (raw / "ok.md").write_text("hello\n", encoding="utf-8")
+
+            # Invalid syntax -> INVALID_INPUT
+            for bad in (
+                "not-a-valid-line\n",
+                "path:*:*.md\n",
+                "secret:lowercase:*.md\n",
+                "secret:*:/abs/path.md\n",
+                "secret:*:../escape.md\n",
+                "".join(f"secret:*:f{i}.md\n" for i in range(201)),
+            ):
+                (repo / ".gdrive-sync-ignore").write_text(bad, encoding="utf-8")
+                with self.subTest(bad=bad[:24]):
+                    with self.assertRaises(guardrails.GuardrailError) as ctx_bad:
+                        guardrails.run_guardrails(raw, td_p / "stage_bad", target, repo_root=repo)
+                    self.assertEqual(ctx_bad.exception.error_code, "INVALID_INPUT")
+
+            # Symlink -> PROTECTED_PATH_BLOCKED
+            (repo / ".gdrive-sync-ignore").unlink()
+            real_ign = td_p / "real_ignore"
+            real_ign.write_text("secret:*:*.md\n", encoding="utf-8")
+            try:
+                os.symlink(real_ign, repo / ".gdrive-sync-ignore")
+            except (OSError, NotImplementedError):
+                self.skipTest("Platform does not allow creating symlinks without privilege.")
+            with self.assertRaises(guardrails.GuardrailError) as ctx_lnk:
+                guardrails.run_guardrails(raw, td_p / "stage_lnk", target, repo_root=repo)
+            self.assertEqual(ctx_lnk.exception.error_code, "PROTECTED_PATH_BLOCKED")
+
 
 if __name__ == "__main__":
     unittest.main()

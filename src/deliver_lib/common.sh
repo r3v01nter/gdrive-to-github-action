@@ -56,9 +56,13 @@ derive_pr_branch() {
   python3 "${DELIVER_HELPERS}" derive-pr-branch "$1" "$2"
 }
 
+git_safe() {
+  git -c core.hooksPath=/dev/null "$@"
+}
+
 git_with_auth() {
   local origin_url origin_base
-  origin_url="$(git remote get-url origin 2>/dev/null || true)"
+  origin_url="$(git_safe remote get-url origin 2>/dev/null || true)"
   if [[ "${origin_url}" == https://* ]] && [ -n "${GITHUB_TOKEN:-}" ]; then
     origin_base="$(python3 "${DELIVER_HELPERS}" url-base "${origin_url}")"
     if [ -z "${ASKPASS_FILE}" ] || [ ! -x "${ASKPASS_FILE}" ]; then
@@ -83,11 +87,12 @@ ASKPASS
       GIT_TERMINAL_PROMPT=0 \
       GDRIVE_SYNC_GIT_TOKEN="${GITHUB_TOKEN}" \
       git \
+      -c "core.hooksPath=/dev/null" \
       -c "credential.helper=" \
       -c "http.${origin_base}/.extraheader=" \
       "$@"
   else
-    git "$@"
+    git_safe "$@"
   fi
 }
 
@@ -119,7 +124,7 @@ validate_target_path() {
   if [ "${target_real}" != "${repo_real}" ]; then
     target_rel="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]).replace(os.sep, "/"))' "${target_real}" "${repo_real}")"
     target_rel_lower="$(printf '%s' "${target_rel}" | tr '[:upper:]' '[:lower:]')"
-    if printf '%s' "${target_rel_lower}" | grep -Eq '(^|/)(\.git|\.github|\.gitea|\.forgejo|\.buildkite|\.vscode|\.devcontainer|\.idea|\.husky|\.githooks|\.direnv|\.circleci|\.zed|\.gitconfig|\.lldbinit|\.pre-commit-config\.yaml|\.gitlab-ci\.yml|jenkinsfile)(/|$)' || \
+    if printf '%s' "${target_rel_lower}" | grep -Eq '(^|/)(\.git|\.github|\.gitea|\.forgejo|\.buildkite|\.vscode|\.devcontainer|\.idea|\.husky|\.githooks|\.direnv|\.circleci|\.zed|\.gitconfig|\.lldbinit|\.pre-commit-config\.yaml|\.gitlab-ci\.yml|jenkinsfile|\.gdrive-sync-ignore)(/|$)' || \
        printf '%s' "${target_rel_lower}" | grep -Eq '\.code-workspace(/|$)' || \
        printf '%s' "${target_rel_lower}" | grep -Eq '(^|/)\.pip/pip\.conf(/|$)'; then
       fail_with "PROTECTED_PATH_BLOCKED" "Target directory resolves into protected directory via symlink: ${target_rel}"
@@ -143,9 +148,9 @@ check_clean_worktree() {
   local is_root="$1"
   local target_dir="$2"
   local read_only="$3"
-  local git_cmd=(git)
+  local git_cmd=(git_safe)
   if [ "${read_only}" = "true" ]; then
-    git_cmd=(git -c core.autocrlf=false -c core.quotepath=false)
+    git_cmd=(git_safe -c core.autocrlf=false -c core.quotepath=false)
   fi
   if ! "${git_cmd[@]}" diff --cached --quiet; then
     fail_with "DIRTY_WORKTREE" "Git index already has staged changes before sync. Commit, stash, or unstage prior changes before running this Action."

@@ -59,6 +59,8 @@ from .paths import (
     has_permanent_protected_part,
     is_agent_config_path,
     is_build_config_path,
+    load_ignore_rules,
+    match_ignore_rule,
     register_staged_path,
 )
 from .secrets import (
@@ -284,6 +286,7 @@ def run_guardrails(
 
     if repo_root is not None:
         check_target_ancestors(repo_root, target_root, show_names)
+    ignore_rules = load_ignore_rules(repo_root, show_names=show_names)
 
     if not raw_dir.exists():
         raise GuardrailError(
@@ -579,6 +582,16 @@ def run_guardrails(
                 continue
 
             # Single-pass streaming inspection: 7z/RAR check, ZIP signal sniff, magic header, and secret scan.
+            repo_rel_str: Optional[str] = None
+            if repo_root is not None:
+                try:
+                    target_rel = target_root.resolve().relative_to(repo_root.resolve()).as_posix()
+                except ValueError:
+                    target_rel = ""
+                repo_rel_str = rel_str if target_rel in ("", ".") else f"{target_rel}/{rel_str}"
+            ignore_candidates = (
+                (rel_str,) if (repo_rel_str is None or repo_rel_str == rel_str) else (rel_str, repo_rel_str)
+            )
             with open(fp, "rb") as fh:
                 magic_head, has_zip_signal, secret_hits, did_scan_secrets = _inspect_file_single_pass(
                     fh,
@@ -597,6 +610,13 @@ def run_guardrails(
                             max_single_bytes=max_single_bytes,
                             budget=run_budget,
                         ):
+                            if rule_name != "SENSITIVE_EMBEDDED_NAME" and match_ignore_rule(
+                                rule_name, ignore_candidates, ignore_rules
+                            ):
+                                print(
+                                    f"::warning::Ignore rule applied (.gdrive-sync-ignore): {rule_name} on {rel_disp}"
+                                )
+                                continue
                             violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
                             violation_codes.add("SECRET_DETECTED")
                         continue
@@ -620,6 +640,9 @@ def run_guardrails(
                                 f"::warning::Allowlist exemption applied (exempt_github_token_sha256 exact SHA256 match): {rel_disp}"
                             )
                             continue
+                    if match_ignore_rule(rule_name, ignore_candidates, ignore_rules):
+                        print(f"::warning::Ignore rule applied (.gdrive-sync-ignore): {rule_name} on {rel_disp}")
+                        continue
                     violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
                     violation_codes.add("SECRET_DETECTED")
                     file_secret_flagged = True
@@ -636,6 +659,13 @@ def run_guardrails(
                             max_single_bytes=max_single_bytes,
                             budget=run_budget,
                         ):
+                            if rule_name != "SENSITIVE_EMBEDDED_NAME" and match_ignore_rule(
+                                rule_name, ignore_candidates, ignore_rules
+                            ):
+                                print(
+                                    f"::warning::Ignore rule applied (.gdrive-sync-ignore): {rule_name} on {rel_disp}"
+                                )
+                                continue
                             violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
                             violation_codes.add("SECRET_DETECTED")
                     except GuardrailError as exc:
@@ -720,7 +750,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         stage_dir = Path(runner_temp) / "gdrive_stage"
 
     clean_subdir = os.environ.get("CLEAN_SUBDIR", "").strip()
-    repo_root = Path(".").resolve() if (args.target_root is None and clean_subdir) else None
+    repo_root = Path(".").resolve() if args.target_root is None else None
     target_root = args.target_root if args.target_root is not None else (Path(".") / clean_subdir if clean_subdir else Path("."))
 
     try:

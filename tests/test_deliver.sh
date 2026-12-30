@@ -1965,4 +1965,61 @@ git --git-dir="${CASE_OWN}/remote.git" show sync/gdrive:inbox/gdrive/new_sync.md
 git --git-dir="${CASE_OWN}/remote.git" show -s --format='%B' sync/gdrive | grep -qx 'GDrive-Sync: true'
 echo "[PASS] pr-branch-ownership-check-blocks-foreign-commits"
 
+# --- 24. Task #34: core.hooksPath=/dev/null isolation + GDRIVE_* unset + .gdrive-sync-ignore protected ---
+CASE_HOOK="$(setup_repo hook_iso)"
+cat > "${CASE_HOOK}/work/.git/hooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+echo "PRE_COMMIT_HOOK_EXECUTED" >&2
+exit 1
+EOF
+cat > "${CASE_HOOK}/work/.git/hooks/pre-push" <<'EOF'
+#!/usr/bin/env bash
+echo "PRE_PUSH_HOOK_EXECUTED" >&2
+exit 1
+EOF
+chmod +x "${CASE_HOOK}/work/.git/hooks/pre-commit" "${CASE_HOOK}/work/.git/hooks/pre-push"
+
+REAL_RSYNC="$(command -v rsync)"
+HOOK_BIN="${CASE_HOOK}/bin"
+mkdir -p "${HOOK_BIN}"
+cat > "${HOOK_BIN}/rsync" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "\${GDRIVE_SA_JSON:-}" ] || [ -n "\${GDRIVE_ACCESS_TOKEN:-}" ]; then
+  echo "GDRIVE_CRED_LEAKED_TO_RSYNC" >&2
+  exit 99
+fi
+if [ -n "\${RSYNC_ARGS_DUMP:-}" ]; then
+  printf '%s\n' "\$*" >> "\${RSYNC_ARGS_DUMP}"
+fi
+exec "${REAL_RSYNC}" "\$@"
+EOF
+chmod +x "${HOOK_BIN}/rsync"
+
+cp -r "${CASE_HOOK}/work/inbox/gdrive/." "${CASE_HOOK}/stage/"
+printf 'hook safe\n' > "${CASE_HOOK}/stage/hook_safe.md"
+OUT_HOOK="${CASE_HOOK}/out_hook.txt"
+RSYNC_LOG="${CASE_HOOK}/rsync_args.log"
+: > "${OUT_HOOK}"
+: > "${RSYNC_LOG}"
+HOOK_LOG="$(
+  cd "${CASE_HOOK}/work"
+  env PATH="${HOOK_BIN}:${PATH}" \
+    RSYNC_ARGS_DUMP="${RSYNC_LOG}" \
+    GDRIVE_SA_JSON="synthetic-leaked-sa" GDRIVE_ACCESS_TOKEN="synthetic-leaked-token" \
+    STAGE_DIR="${CASE_HOOK}/stage" IS_ROOT_TARGET=false CLEAN_SUBDIR="inbox/gdrive" \
+    PUSH_MODE=direct STAGED_COUNT=5 STAGED_BYTES=40 \
+    GITHUB_OUTPUT="${OUT_HOOK}" bash "${DELIVER_SH}" 2>&1
+)"
+if printf '%s' "${HOOK_LOG}" | grep -q 'HOOK_EXECUTED\|GDRIVE_CRED_LEAKED'; then
+  echo "::error::[FAIL] hook or Drive credential leaked during deliver.sh: ${HOOK_LOG}"
+  exit 1
+fi
+grep -q -- "--exclude=/.git" "${RSYNC_LOG}"
+grep -q -- "--exclude=/.github" "${RSYNC_LOG}"
+grep -q -- "--exclude=/.gdrive-sync-ignore" "${RSYNC_LOG}"
+[ "$(get_out "${OUT_HOOK}" has_changes)" = "true" ]
+git --git-dir="${CASE_HOOK}/remote.git" show main:inbox/gdrive/hook_safe.md | grep -qx 'hook safe'
+echo "[PASS] task34-git-hook-isolation-and-drive-cred-unset"
+
 echo "All deliver.sh end-to-end tests passed."

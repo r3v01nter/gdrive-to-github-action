@@ -97,6 +97,22 @@ else
   fail_with "INVALID_INPUT" "Unsupported auth_mode='${RESOLVED_AUTH_MODE}'."
 fi
 
+PULL_TMP_DIR=""
+RAW_DIR=""
+RCLONE_ARCH=""
+RCLONE_SHA256=""
+
+cleanup() {
+  local rc=$?
+  if [ -n "${PULL_TMP_DIR:-}" ]; then
+    rm -rf "${PULL_TMP_DIR}"
+  fi
+  if [ "${rc}" -ne 0 ] && [ -n "${RAW_DIR:-}" ]; then
+    rm -rf "${RAW_DIR}"
+  fi
+}
+trap cleanup EXIT
+
 PULL_TMP_DIR="$(mktemp -d "${RUNNER_TEMP}/gdrive-pull.XXXXXX")"
 chmod 700 "${PULL_TMP_DIR}"
 SA_FILE="${PULL_TMP_DIR}/gdrive-sa.json"
@@ -109,15 +125,6 @@ RAW_DIR="$(mktemp -d "${RUNNER_TEMP}/gdrive-raw.XXXXXX")"
 chmod 700 "${RAW_DIR}"
 LSF_FILE="${PULL_TMP_DIR}/gdrive_lsf.txt"
 RCLONE_ERR="${PULL_TMP_DIR}/rclone.err"
-
-cleanup() {
-  local rc=$?
-  rm -rf "${PULL_TMP_DIR}"
-  if [ "${rc}" -ne 0 ]; then
-    rm -rf "${RAW_DIR}"
-  fi
-}
-trap cleanup EXIT
 
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   printf 'raw_dir=%s\n' "${RAW_DIR}" >> "${GITHUB_OUTPUT}"
@@ -149,18 +156,48 @@ if ! command -v rsync >/dev/null 2>&1; then
   fail_with "INVALID_INPUT" "rsync is required on runner."
 fi
 
-# Install pinned rclone into RUNNER_TEMP (no sudo required)
-rm -rf "${RCLONE_DL}" "${RCLONE_BIN_DIR}"
-mkdir -p "${RCLONE_DL}" "${RCLONE_BIN_DIR}"
-if ! curl -fsSL --retry 3 --max-time 60 "${RCLONE_URL}" -o "${RCLONE_DL}/${RCLONE_ZIP}"; then
-  fail_with "PULL_FAILED" "Failed to download pinned rclone archive (${RCLONE_ZIP})."
+# Reuse pinned rclone from RUNNER_TOOL_CACHE when present and version-matched;
+# otherwise download with strict SHA-256 verification and best-effort populate cache.
+RCLONE_CACHE_HIT=false
+RCLONE_CACHE_DIR=""
+RCLONE_CACHE_BIN=""
+if [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
+  RCLONE_CACHE_DIR="${RUNNER_TOOL_CACHE}/rclone/${RCLONE_VERSION}/${RCLONE_ARCH}"
+  RCLONE_CACHE_BIN="${RCLONE_CACHE_DIR}/rclone"
+  if [ -f "${RCLONE_CACHE_BIN}" ] && [ ! -L "${RCLONE_CACHE_BIN}" ] && [ -x "${RCLONE_CACHE_BIN}" ]; then
+    CACHED_VER="$("${RCLONE_CACHE_BIN}" version 2>/dev/null | sed -n '1p' || true)"
+    VER_RE="^rclone ${RCLONE_VERSION//./\\.}([[:space:]-]|$)"
+    if printf '%s' "${CACHED_VER}" | grep -Eq "${VER_RE}"; then
+      RCLONE_BIN="${RCLONE_CACHE_BIN}"
+      RCLONE_CACHE_HIT=true
+      echo "[INFO] Reusing cached rclone binary: ${CACHED_VER}"
+    else
+      echo "[INFO] Ignoring stale cached rclone binary (got '${CACHED_VER:-none}', expected '${RCLONE_VERSION}')."
+    fi
+  fi
 fi
-if ! echo "${RCLONE_SHA256}  ${RCLONE_DL}/${RCLONE_ZIP}" | sha256sum -c -; then
-  fail_with "PULL_FAILED" "SHA-256 verification failed for ${RCLONE_ZIP}."
+
+if [ "${RCLONE_CACHE_HIT}" != "true" ]; then
+  rm -rf "${RCLONE_DL}" "${RCLONE_BIN_DIR}"
+  mkdir -p "${RCLONE_DL}" "${RCLONE_BIN_DIR}"
+  if ! curl -fsSL --retry 3 --max-time 60 "${RCLONE_URL}" -o "${RCLONE_DL}/${RCLONE_ZIP}"; then
+    fail_with "PULL_FAILED" "Failed to download pinned rclone archive (${RCLONE_ZIP})."
+  fi
+  if ! echo "${RCLONE_SHA256}  ${RCLONE_DL}/${RCLONE_ZIP}" | sha256sum -c -; then
+    fail_with "PULL_FAILED" "SHA-256 verification failed for ${RCLONE_ZIP}."
+  fi
+  unzip -q -o "${RCLONE_DL}/${RCLONE_ZIP}" -d "${RCLONE_DL}"
+  install -m 755 "${RCLONE_DL}/rclone-${RCLONE_VERSION}-${RCLONE_ARCH}/rclone" "${RCLONE_BIN}"
+  rm -rf "${RCLONE_DL}"
+  if [ -n "${RCLONE_CACHE_BIN}" ] && mkdir -p "${RCLONE_CACHE_DIR}" 2>/dev/null && [ -w "${RCLONE_CACHE_DIR}" ]; then
+    CACHE_TMP="${RCLONE_CACHE_DIR}/.rclone.tmp.$$"
+    if install -m 755 "${RCLONE_BIN}" "${CACHE_TMP}" 2>/dev/null && mv -f "${CACHE_TMP}" "${RCLONE_CACHE_BIN}" 2>/dev/null; then
+      echo "[INFO] Cached rclone ${RCLONE_VERSION} (${RCLONE_ARCH}) in RUNNER_TOOL_CACHE."
+    else
+      rm -f "${CACHE_TMP}" 2>/dev/null || true
+    fi
+  fi
 fi
-unzip -q -o "${RCLONE_DL}/${RCLONE_ZIP}" -d "${RCLONE_DL}"
-install -m 755 "${RCLONE_DL}/rclone-${RCLONE_VERSION}-${RCLONE_ARCH}/rclone" "${RCLONE_BIN}"
-rm -rf "${RCLONE_DL}"
 "${RCLONE_BIN}" version | sed -n '1p'
 
 CLEAN_FOLDER_ID="$(printf '%s' "${GDRIVE_FOLDER_ID}" | tr -d '[:space:]')"

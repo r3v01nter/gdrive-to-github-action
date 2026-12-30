@@ -36,6 +36,7 @@ PERMANENT_PROTECTED = frozenset({
     "jenkinsfile",
     ".circleci",
     ".zed",
+    ".gdrive-sync-ignore",
 })
 
 
@@ -104,16 +105,16 @@ def count_stage(stage_dir: str) -> int:
     count = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         for dn in dirnames:
-            if _norm_segment(dn) in (".git", ".github"):
-                sys.stderr.write("Protected .git/.github directory found in STAGE_DIR.\n")
+            if _norm_segment(dn) in (".git", ".github", ".gdrive-sync-ignore"):
+                sys.stderr.write("Protected .git/.github/.gdrive-sync-ignore directory found in STAGE_DIR.\n")
                 raise SystemExit(45)
             st = os.lstat(os.path.join(dirpath, dn))
             if not stat.S_ISDIR(st.st_mode):
                 sys.stderr.write("Non-directory symlink/special entry found in STAGE_DIR.\n")
                 raise SystemExit(44)
         for fn in filenames:
-            if _norm_segment(fn) in (".git", ".github"):
-                sys.stderr.write("Protected .git/.github entry found in STAGE_DIR.\n")
+            if _norm_segment(fn) in (".git", ".github", ".gdrive-sync-ignore"):
+                sys.stderr.write("Protected .git/.github/.gdrive-sync-ignore entry found in STAGE_DIR.\n")
                 raise SystemExit(45)
             st = os.lstat(os.path.join(dirpath, fn))
             if not stat.S_ISREG(st.st_mode):
@@ -149,7 +150,7 @@ def check_ignored_conflicts(
     subdir_b = os.fsencode(clean_subdir)
     proc = subprocess.run(
         [
-            "git", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
+            "git", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
             "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", target_dir,
         ],
         capture_output=True,
@@ -369,7 +370,7 @@ def filter_stage_paths(
 
     payload = b"\0".join(repo_paths) + b"\0"
     proc = subprocess.run(
-        ["git", "check-ignore", "-z", "--stdin"],
+        ["git", "-c", "core.hooksPath=/dev/null", "check-ignore", "-z", "--stdin"],
         input=payload,
         capture_output=True,
     )

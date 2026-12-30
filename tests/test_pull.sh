@@ -592,4 +592,40 @@ if [ -n "$(find "${TMP_ROOT}/toctou_post_files" -maxdepth 1 -name 'gdrive-raw.*'
 fi
 echo "[PASS] pull-toctou-max-transfer-and-post-copy-ceilings"
 
+# 15. Task #34: RUNNER_TOOL_CACHE reuse, population, and stale version invalidation
+TOOL_CACHE="${TMP_ROOT}/tool_cache"
+CURL_LOG_MISS="${TMP_ROOT}/curl_miss.log"
+CURL_LOG_HIT="${TMP_ROOT}/curl_hit.log"
+CURL_LOG_STALE="${TMP_ROOT}/curl_stale.log"
+: > "${CURL_LOG_MISS}"
+: > "${CURL_LOG_HIT}"
+: > "${CURL_LOG_STALE}"
+
+run_pull "cache_miss" RUNNER_TOOL_CACHE="${TOOL_CACHE}" FAKE_CURL_LOG="${CURL_LOG_MISS}" >/dev/null 2>&1
+CACHED_BIN="${TOOL_CACHE}/rclone/v1.76.1/linux-amd64/rclone"
+[ -f "${CACHED_BIN}" ] && [ ! -L "${CACHED_BIN}" ] && [ -x "${CACHED_BIN}" ]
+[ -s "${CURL_LOG_MISS}" ]
+assert_creds_cleaned "cache_miss"
+
+OUT_CACHE_HIT="$(run_pull "cache_hit" RUNNER_TOOL_CACHE="${TOOL_CACHE}" FAKE_CURL_LOG="${CURL_LOG_HIT}" 2>&1)"
+printf '%s' "${OUT_CACHE_HIT}" | grep -q 'Reusing cached rclone binary'
+[ ! -s "${CURL_LOG_HIT}" ]
+assert_creds_cleaned "cache_hit"
+
+cat > "${CACHED_BIN}" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "version" ]; then
+  echo "rclone v1.75.0"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "${CACHED_BIN}"
+OUT_CACHE_STALE="$(run_pull "cache_stale" RUNNER_TOOL_CACHE="${TOOL_CACHE}" FAKE_CURL_LOG="${CURL_LOG_STALE}" 2>&1)"
+printf '%s' "${OUT_CACHE_STALE}" | grep -q 'Ignoring stale cached rclone binary'
+[ -s "${CURL_LOG_STALE}" ]
+"${CACHED_BIN}" version | grep -q 'rclone v1.76.1-stub'
+assert_creds_cleaned "cache_stale"
+echo "[PASS] pull-task34-runner-tool-cache-reuse-and-invalidation"
+
 echo "All pull.sh offline tests passed."

@@ -32,6 +32,7 @@ jobs:
           command -v shellcheck >/dev/null 2>&1 || MISSING+=(shellcheck)
           command -v rsync >/dev/null 2>&1 || MISSING+=(rsync)
           python3 -c "import yaml" >/dev/null 2>&1 || MISSING+=(python3-yaml)
+          python3 -c "import ensurepip, venv" >/dev/null 2>&1 || MISSING+=(python3-venv)
           if [ "${#MISSING[@]}" -gt 0 ]; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq "${MISSING[@]}"
@@ -299,9 +300,18 @@ jobs:
           shellcheck --severity=warning "${SH_FILES[@]}"
           echo "[PASS] shellcheck: ${#SH_FILES[@]} file(s)"
 
-      - name: Run guardrail unit and integration tests
+      - name: Run ruff, mypy, and guardrail tests with coverage
         shell: bash
-        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+        run: |
+          set -euo pipefail
+          PYTOOLS_VENV="${RUNNER_TEMP}/ci-pytools"
+          python3 -m venv "${PYTOOLS_VENV}"
+          "${PYTOOLS_VENV}/bin/pip" install --quiet --disable-pip-version-check \
+            "ruff==0.17.8" "mypy==2.5.0" "coverage==7.18.1"
+          "${PYTOOLS_VENV}/bin/ruff" check src tests
+          "${PYTOOLS_VENV}/bin/mypy" src/guardrails.py src/guardrails_lib src/filter_rules.py src/deliver_lib/helpers.py
+          "${PYTOOLS_VENV}/bin/coverage" run --source=src -m unittest discover -s tests -p 'test_*.py' -v
+          "${PYTOOLS_VENV}/bin/coverage" report -m
 
       - name: Run validate.sh tests
         shell: bash

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Defense-in-depth: ensure Drive credentials never enter the delivery stage or child processes.
+unset GDRIVE_SA_JSON GDRIVE_ACCESS_TOKEN
+
 # Deliver staged files into the repository using two-phase snapshot mirror deletion,
 # rsync, .gitignore loss detection, git commit/push (direct with smart retry or
 # idempotent PR branch reuse), optional HTTPS token auth, safe Step Summary, and PR create/update.
@@ -57,9 +60,9 @@ python3 "${DELIVER_HELPERS}" compare-count "${STAGED_COUNT}" "${ACTUAL_STAGED_CO
 STAGED_COUNT="${ACTUAL_STAGED_COUNT}"
 
 # Resolve actual checked-out branch instead of blindly trusting GITHUB_REF_NAME.
-CHECKED_OUT_BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
+CHECKED_OUT_BRANCH="$(git_safe symbolic-ref --quiet --short HEAD || true)"
 if [ -n "${TARGET_BRANCH}" ]; then
-  if [[ "${TARGET_BRANCH}" == -* || "${TARGET_BRANCH}" == */merge || "${TARGET_BRANCH}" == *..* ]] || ! git check-ref-format --branch "${TARGET_BRANCH}" >/dev/null 2>&1; then
+  if [[ "${TARGET_BRANCH}" == -* || "${TARGET_BRANCH}" == */merge || "${TARGET_BRANCH}" == *..* ]] || ! git_safe check-ref-format --branch "${TARGET_BRANCH}" >/dev/null 2>&1; then
     fail_with "BRANCH_SAFETY_ERROR" "Invalid target_branch='${TARGET_BRANCH}'."
   fi
 fi
@@ -75,7 +78,7 @@ BASE_BRANCH="${CHECKED_OUT_BRANCH}"
 if [ "${PUSH_MODE}" = "pr" ]; then
   PR_BRANCH="$(printf '%s' "${PR_BRANCH}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
   [ -n "${PR_BRANCH}" ] || PR_BRANCH="$(derive_pr_branch "${IS_ROOT_TARGET}" "${CLEAN_SUBDIR}")"
-  if [[ "${PR_BRANCH}" == -* || "${PR_BRANCH}" == */merge || "${PR_BRANCH}" == *..* ]] || ! git check-ref-format --branch "${PR_BRANCH}" >/dev/null 2>&1; then
+  if [[ "${PR_BRANCH}" == -* || "${PR_BRANCH}" == */merge || "${PR_BRANCH}" == *..* ]] || ! git_safe check-ref-format --branch "${PR_BRANCH}" >/dev/null 2>&1; then
     fail_with "BRANCH_SAFETY_ERROR" "Invalid pr_branch='${PR_BRANCH}'."
   fi
   [ "${PR_BRANCH}" != "${BASE_BRANCH}" ] \
@@ -102,8 +105,8 @@ if [ "${DRY_RUN}" = "true" ]; then
 else
   mkdir -p "${TARGET_DIR}"
   RSYNC_TARGET="${TARGET_DIR}"
-  git config core.autocrlf false
-  git config core.quotepath false
+  git_safe config core.autocrlf false
+  git_safe config core.quotepath false
   check_clean_worktree "${IS_ROOT_TARGET}" "${TARGET_DIR}" "false"
 fi
 
@@ -122,11 +125,12 @@ PUSH_START="$(date +%s)"
 DELETE_COUNT=0
 IGNORED_COUNT=0
 CONFIRM_TOKEN=""
-BASE_HEAD_SHA="$(git rev-parse HEAD)"
+BASE_HEAD_SHA="$(git_safe rev-parse HEAD)"
 
 # Defense-in-depth rsync protect filters applied only on EXECUTE (never on PREVIEW).
 RSYNC_PROTECT_ARGS=(
-  "--filter=P /.git" "--filter=P /.github" "--filter=P **/.git" "--filter=P **/.github"
+  "--filter=P /.git" "--filter=P /.github" "--filter=P /.gdrive-sync-ignore"
+  "--filter=P **/.git" "--filter=P **/.github" "--filter=P **/.gdrive-sync-ignore"
   "--filter=P **/.gitea" "--filter=P **/.forgejo" "--filter=P **/.buildkite"
   "--filter=P **/.vscode" "--filter=P **/.devcontainer" "--filter=P **/.idea"
   "--filter=P **/.husky" "--filter=P **/.githooks" "--filter=P **/.gitmodules"
@@ -141,7 +145,7 @@ if [ "${DRY_RUN}" = "true" ]; then
   DRY_RUN_TMP="$(mktemp)"
   DEL_LIST_TMP="$(mktemp)"
   if [ "${MIRROR_DELETE}" = "true" ]; then
-    LC_ALL=C.UTF-8 rsync -an --checksum --delete --itemize-changes --exclude='/.git' --exclude='/.github' "${STAGE_DIR}/" "${RSYNC_TARGET}/" > "${DRY_RUN_TMP}"
+    LC_ALL=C.UTF-8 rsync -an --checksum --delete --itemize-changes --exclude='/.git' --exclude='/.github' --exclude='/.gdrive-sync-ignore' "${STAGE_DIR}/" "${RSYNC_TARGET}/" > "${DRY_RUN_TMP}"
     PYSNAP_RC=0
     SNAPSHOT_META="$(python3 "${DELIVER_HELPERS}" compute-snapshot "${CLEAN_SUBDIR}" "${RSYNC_TARGET}" "${STAGE_DIR}" "${DRY_RUN_TMP}" "${DEL_LIST_TMP}" "${DEBUG_LISTING}" "${IS_PRIVATE_REPO}" "${BASE_HEAD_SHA}" "${BASE_BRANCH}" "${PUSH_MODE}" "${PR_BRANCH}")" || PYSNAP_RC=$?
     [ "${PYSNAP_RC}" -eq 0 ] || handle_snapshot_rc "${PYSNAP_RC}"
@@ -149,7 +153,7 @@ if [ "${DRY_RUN}" = "true" ]; then
     DELETE_HASH64="$(printf '%s' "${SNAPSHOT_META}" | awk '{print $2}')"
     CONFIRM_TOKEN="DELETE:${DELETE_COUNT}:${DELETE_HASH64}"
   else
-    LC_ALL=C.UTF-8 rsync -an --checksum --itemize-changes --exclude='/.git' --exclude='/.github' "${STAGE_DIR}/" "${RSYNC_TARGET}/" > "${DRY_RUN_TMP}"
+    LC_ALL=C.UTF-8 rsync -an --checksum --itemize-changes --exclude='/.git' --exclude='/.github' --exclude='/.gdrive-sync-ignore' "${STAGE_DIR}/" "${RSYNC_TARGET}/" > "${DRY_RUN_TMP}"
   fi
   DRY_STATS="$(python3 "${DELIVER_HELPERS}" dry-stats "${DRY_RUN_TMP}")"
   DRY_ADDED="$(printf '%s' "${DRY_STATS}" | awk '{print $1}')"
@@ -170,7 +174,7 @@ fi
 if [ "${MIRROR_DELETE}" = "true" ]; then
   DRY_RUN_TMP="$(mktemp)"
   DEL_LIST_TMP="$(mktemp)"
-  LC_ALL=C.UTF-8 rsync -an --checksum --delete --itemize-changes --exclude='/.git' --exclude='/.github' "${STAGE_DIR}/" "${TARGET_DIR}/" > "${DRY_RUN_TMP}"
+  LC_ALL=C.UTF-8 rsync -an --checksum --delete --itemize-changes --exclude='/.git' --exclude='/.github' --exclude='/.gdrive-sync-ignore' "${STAGE_DIR}/" "${TARGET_DIR}/" > "${DRY_RUN_TMP}"
   PYSNAP_RC=0
   SNAPSHOT_META="$(python3 "${DELIVER_HELPERS}" compute-snapshot "${CLEAN_SUBDIR}" "${TARGET_DIR}" "${STAGE_DIR}" "${DRY_RUN_TMP}" "${DEL_LIST_TMP}" "${DEBUG_LISTING}" "${IS_PRIVATE_REPO}" "${BASE_HEAD_SHA}" "${BASE_BRANCH}" "${PUSH_MODE}" "${PR_BRANCH}")" || PYSNAP_RC=$?
   [ "${PYSNAP_RC}" -eq 0 ] || handle_snapshot_rc "${PYSNAP_RC}"
@@ -199,11 +203,11 @@ if [ "${MIRROR_DELETE}" = "true" ]; then
   if [ "${DELETE_COUNT}" != "${EXPECTED_DELETE_COUNT}" ] || [ "${DELETE_HASH64}" != "${EXPECTED_DELETE_HASH}" ]; then
     fail_with "SNAPSHOT_MISMATCH" "Snapshot mismatch: live=${CONFIRM_TOKEN} != expected=DELETE:${EXPECTED_DELETE_COUNT}:${EXPECTED_DELETE_HASH}. Aborting with zero deletions."
   fi
-  LC_ALL=C.UTF-8 rsync -a --checksum --delete "${RSYNC_PROTECT_ARGS[@]}" --exclude='/.git' --exclude='/.github' "${STAGE_DIR}/" "${TARGET_DIR}/"
+  LC_ALL=C.UTF-8 rsync -a --checksum --delete "${RSYNC_PROTECT_ARGS[@]}" --exclude='/.git' --exclude='/.github' --exclude='/.gdrive-sync-ignore' "${STAGE_DIR}/" "${TARGET_DIR}/"
 else
   emit_output "planned_deletions" "0"
   emit_output "delete_snapshot_token" ""
-  LC_ALL=C.UTF-8 rsync -a --checksum --exclude='/.git' --exclude='/.github' "${STAGE_DIR}/" "${TARGET_DIR}/"
+  LC_ALL=C.UTF-8 rsync -a --checksum --exclude='/.git' --exclude='/.github' --exclude='/.gdrive-sync-ignore' "${STAGE_DIR}/" "${TARGET_DIR}/"
 fi
 
 # Detect staged files silently dropped by .gitignore and write NUL-separated literal pathspecs.
@@ -211,19 +215,19 @@ STAGE_LIST_TMP="$(mktemp)"
 IGNORED_COUNT="$(python3 "${DELIVER_HELPERS}" filter-stage "${STAGE_DIR}" "${IS_ROOT_TARGET}" "${CLEAN_SUBDIR}" "${DEBUG_LISTING}" "${STAGE_LIST_TMP}")"
 emit_output "ignored_count" "${IGNORED_COUNT}"
 
-git config user.name "github-actions[bot]"
-git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+git_safe config user.name "github-actions[bot]"
+git_safe config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
 if [ "${MIRROR_DELETE}" = "true" ]; then
-  git add -A -- "${TARGET_DIR}"
+  git_safe add -A -- "${TARGET_DIR}"
 elif [ -s "${STAGE_LIST_TMP}" ]; then
-  git --literal-pathspecs add --pathspec-from-file="${STAGE_LIST_TMP}" --pathspec-file-nul
+  git_safe --literal-pathspecs add --pathspec-from-file="${STAGE_LIST_TMP}" --pathspec-file-nul
 fi
 rm -f "${STAGE_LIST_TMP}"
 
 COMMIT_SHA_OUT="No changes"
 DELIVERED_BRANCH="${BASE_BRANCH}"
-if git diff --cached --quiet; then
+if git_safe diff --cached --quiet; then
   echo "[TIMING] Push phase took $(($(date +%s) - PUSH_START))s"
   echo "No changes detected after syncing from Google Drive. Skipping commit and push."
   emit_output "has_changes" "false"
@@ -235,12 +239,12 @@ else
   COMMIT_MSG="${TRIMMED_MSG:-chore(sync): sync deliverables from Google Drive ($(date -u '+%Y-%m-%d %H:%M:%S UTC'))}"
   if [ "${PUSH_MODE}" = "pr" ]; then
     DELIVERED_BRANCH="${PR_BRANCH}"
-    git checkout -B "${DELIVERED_BRANCH}"
+    git_safe checkout -B "${DELIVERED_BRANCH}"
   fi
   if [ "${DEBUG_LISTING}" = "true" ]; then
-    git commit -m "${COMMIT_MSG}" -m "GDrive-Sync: true"
+    git_safe commit -m "${COMMIT_MSG}" -m "GDrive-Sync: true"
   else
-    git commit -q -m "${COMMIT_MSG}" -m "GDrive-Sync: true"
+    git_safe commit -q -m "${COMMIT_MSG}" -m "GDrive-Sync: true"
   fi
   if [ "${PUSH_MODE}" = "direct" ]; then
     push_direct_commit "${BASE_BRANCH}" "${DELIVERED_BRANCH}" "${PUSH_START}"
