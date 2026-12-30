@@ -502,7 +502,7 @@ def _scan_stream_range(
         )
 
 def _spool_member_stream(
-    src: IO[bytes],
+    src: IO[bytes] | gzip.GzipFile,
     label: str,
     *,
     max_single_bytes: int,
@@ -588,7 +588,7 @@ def _inspect_spooled_stream(
         _merge_hits(hits, nested_hits)
 
 def _inspect_member_stream(
-    src: IO[bytes],
+    src: IO[bytes] | gzip.GzipFile,
     member_name: str,
     rel_disp: str,
     hits: list[str],
