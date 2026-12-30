@@ -340,14 +340,14 @@ make_min_bin() {
 
 MINBIN="${TMP_DIR}/minbin"
 make_min_bin "${MINBIN}" curl
-assert_fail "prereq-missing-curl" "Required command 'curl'" "INVALID_INPUT" PATH="${MINBIN}"
+assert_fail "prereq-missing-curl" "Missing required command 'curl'" "INVALID_INPUT" PATH="${MINBIN}"
 
 make_min_bin "${MINBIN}" rsync
-assert_fail "prereq-missing-rsync-when-not-dry-run" "Required command 'rsync'" "INVALID_INPUT" \
+assert_fail "prereq-missing-rsync-when-not-dry-run" "Missing required command 'rsync'" "INVALID_INPUT" \
   PATH="${MINBIN}" RAW_DRY_RUN="false"
 
 make_min_bin "${MINBIN}" gh
-assert_fail "prereq-missing-gh-when-pr-mode" "Required command 'gh'" "INVALID_INPUT" \
+assert_fail "prereq-missing-gh-when-pr-mode" "Missing required command 'gh'" "INVALID_INPUT" \
   PATH="${MINBIN}" RAW_PUSH_MODE="pr" RAW_DRY_RUN="false"
 
 make_min_bin "${MINBIN}" git rsync gh
