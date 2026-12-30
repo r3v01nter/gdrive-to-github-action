@@ -17,14 +17,23 @@ from .constants import (
     BINARY_SECRET_RULES,
     CHUNK_BYTES,
     CHUNK_OVERLAP,
+    GENERIC_ANCHORS_LOW,
     GENERIC_ASSIGNMENT_RE,
-    PLACEHOLDER_SUBSTRINGS,
-    SCAN_LITERAL_ANCHORS,
+    GENERIC_KEY_SEP_RE,
+    JWT_EW_RE,
+    JWT_EY_RE,
+    PLACEHOLDER_ALLOWED_WORDS,
+    PLACEHOLDER_MARKER_WORDS,
+    PRINTABLE_ASCII_BYTES,
+    REPEATED_MASK_RE,
+    RULE_ANCHORS_LOW,
+    SCAN_LITERAL_ANCHORS_LOW,
     SECRET_RULES,
+    STRIDE2_NUL8,
     UTF16BE_PRINTABLE_RUN_RE,
-    UTF16LE_PRINTABLE_RUN_RE,
+    UTF16LE_TAIL_RUN_RE,
     UTF32BE_PRINTABLE_RUN_RE,
-    UTF32LE_PRINTABLE_RUN_RE,
+    UTF32LE_TAIL_RUN_RE,
     GuardrailError,
 )
 from .encoding import detect_text_encoding, normalize_for_scan, strip_zero_width_bytes
@@ -56,11 +65,38 @@ def is_valid_jwt_candidate(token: str) -> bool:
     return True
 
 
-def is_high_signal_secret_value(val: str) -> bool:
-    if "<" in val or ">" in val or val.startswith("${") or val.startswith("{{"):
+def is_placeholder_value(val: str) -> bool:
+    """Return True only when the entire candidate value is a template or placeholder phrase."""
+    if not val:
+        return True
+    if "<" in val or ">" in val or val.startswith(("${", "{{")):
+        return True
+    if REPEATED_MASK_RE.fullmatch(val):
+        return True
+    tokens = [tok for tok in re.split(r"[_.\-]+", val.lower()) if tok]
+    if not tokens:
+        return True
+    if not any(tok in PLACEHOLDER_MARKER_WORDS for tok in tokens):
         return False
-    low = val.lower()
-    if any(p in low for p in PLACEHOLDER_SUBSTRINGS):
+    return all(tok in PLACEHOLDER_ALLOWED_WORDS or tok.isdigit() for tok in tokens)
+
+
+def is_high_signal_url_basic_auth(user: str, password: str, host: str) -> bool:
+    if not user or not password or not host:
+        return False
+    for part in (user, password, host):
+        if any(marker in part for marker in ("<", ">", "${", "{{", "}}", "$(")):
+            return False
+    if is_placeholder_value(password) or is_placeholder_value(user):
+        return False
+    low_pw = password.lower()
+    if low_pw in ("password", "changeme", "placeholder", "your_password"):
+        return False
+    return True
+
+
+def is_high_signal_secret_value(val: str) -> bool:
+    if is_placeholder_value(val):
         return False
     if shannon_entropy(val) >= 3.5:
         return True
@@ -93,19 +129,54 @@ def scan_text_for_hits(
     check_deadline(deadline)
     normalized = normalize_for_scan(text)
     low = normalized.lower()
-    if not any(anchor.lower() in low for anchor in SCAN_LITERAL_ANCHORS):
+    has_jwt_anchor = ("." in normalized) and ("ey" in normalized or "ew" in normalized)
+    if not has_jwt_anchor and not any(anchor in low for anchor in SCAN_LITERAL_ANCHORS_LOW):
         return
+    is_binary_rules = rules is BINARY_SECRET_RULES
     for rule_name, rx in rules:
         if rule_name in hits:
             continue
         if rule_name == "JWT":
+            if has_jwt_anchor:
+                n_len = len(normalized)
+                for prefix, jrx in (("ey", JWT_EY_RE), ("ew", JWT_EW_RE)):
+                    if prefix not in normalized:
+                        continue
+                    found_jwt = False
+                    for m in jrx.finditer(normalized):
+                        if not is_binary_rules:
+                            st, en = m.start(), m.end()
+                            if (st > 0 and (normalized[st - 1].isalnum() or normalized[st - 1] == "_")) or (
+                                en < n_len and (normalized[en].isalnum() or normalized[en] == "_")
+                            ):
+                                continue
+                        if is_valid_jwt_candidate(m.group(0)):
+                            hits.append(rule_name)
+                            found_jwt = True
+                            break
+                    if found_jwt:
+                        break
+            continue
+        if rule_name == "TELEGRAM_BOT_TOKEN":
+            if ":AA" in normalized and rx.search(normalized):
+                hits.append(rule_name)
+            continue
+        rule_anchors = RULE_ANCHORS_LOW.get(rule_name)
+        if rule_anchors is not None and not any(a in low for a in rule_anchors):
+            continue
+        if rule_name == "URL_BASIC_AUTH":
             for m in rx.finditer(normalized):
-                if is_valid_jwt_candidate(m.group(0)):
+                if is_high_signal_url_basic_auth(m.group(1), m.group(2), m.group(3)):
                     hits.append(rule_name)
                     break
         elif rx.search(normalized):
             hits.append(rule_name)
-    if "GENERIC_SECRET_ASSIGNMENT" not in hits:
+    if (
+        "GENERIC_SECRET_ASSIGNMENT" not in hits
+        and (":" in low or "=" in low)
+        and any(a in low for a in GENERIC_ANCHORS_LOW)
+        and GENERIC_KEY_SEP_RE.search(normalized)
+    ):
         for m in GENERIC_ASSIGNMENT_RE.finditer(normalized):
             if is_high_signal_secret_value(m.group(1)):
                 hits.append("GENERIC_SECRET_ASSIGNMENT")
@@ -119,23 +190,42 @@ def scan_binary_runs(
     include_ascii: bool,
     deadline: Optional[float] = None,
 ) -> None:
-    """Strip zero-width byte sequences, then extract ASCII/UTF-16/UTF-32 printable runs."""
+    """Strip zero-width byte sequences, then extract ASCII/UTF-16/UTF-32 printable runs with cheap prefilters."""
     check_deadline(deadline)
     cleaned_buf = strip_zero_width_bytes(raw_buf)
     if include_ascii:
         ascii_runs = [m.group(0).decode("ascii") for m in ASCII_PRINTABLE_RUN_RE.finditer(cleaned_buf)]
         if ascii_runs:
             scan_text_for_hits("\n".join(ascii_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
-    if b"\x00" in cleaned_buf:
-        for pat, dec in (
-            (UTF16LE_PRINTABLE_RUN_RE, "utf-16-le"),
-            (UTF16BE_PRINTABLE_RUN_RE, "utf-16-be"),
-            (UTF32LE_PRINTABLE_RUN_RE, "utf-32-le"),
-            (UTF32BE_PRINTABLE_RUN_RE, "utf-32-be"),
-        ):
-            runs = [m.group(0).decode(dec) for m in pat.finditer(cleaned_buf)]
-            if runs:
-                scan_text_for_hits("\n".join(runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
+    if b"\x00" not in cleaned_buf:
+        return
+
+    # Any >=8-char UTF-16LE/BE printable run places 8 consecutive NULs on even or odd stride-2 indices.
+    if (STRIDE2_NUL8 in cleaned_buf[0::2]) or (STRIDE2_NUL8 in cleaned_buf[1::2]):
+        u16le_runs: List[str] = []
+        for m in UTF16LE_TAIL_RUN_RE.finditer(cleaned_buf):
+            st = m.start()
+            if st > 0 and cleaned_buf[st - 1] in PRINTABLE_ASCII_BYTES:
+                u16le_runs.append(cleaned_buf[st - 1 : m.end()].decode("utf-16-le"))
+        if u16le_runs:
+            scan_text_for_hits("\n".join(u16le_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
+
+        u16be_runs = [m.group(0).decode("utf-16-be") for m in UTF16BE_PRINTABLE_RUN_RE.finditer(cleaned_buf)]
+        if u16be_runs:
+            scan_text_for_hits("\n".join(u16be_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
+
+    if b"\x00\x00\x00" in cleaned_buf:
+        u32le_runs: List[str] = []
+        for m in UTF32LE_TAIL_RUN_RE.finditer(cleaned_buf):
+            st = m.start()
+            if st > 0 and cleaned_buf[st - 1] in PRINTABLE_ASCII_BYTES:
+                u32le_runs.append(cleaned_buf[st - 1 : m.end()].decode("utf-32-le"))
+        if u32le_runs:
+            scan_text_for_hits("\n".join(u32le_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
+
+        u32be_runs = [m.group(0).decode("utf-32-be") for m in UTF32BE_PRINTABLE_RUN_RE.finditer(cleaned_buf)]
+        if u32be_runs:
+            scan_text_for_hits("\n".join(u32be_runs), hits, rules=BINARY_SECRET_RULES, deadline=deadline)
 
 
 def scan_bytes_streaming(

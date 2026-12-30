@@ -23,9 +23,13 @@ MAGIC_CHUNK_OVERLAP = 16
 
 ASCII_PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e\t\r\n]{8,}")
 UTF16LE_PRINTABLE_RUN_RE = re.compile(rb"(?:[\x20-\x7e\t\r\n]\x00){8,}")
+UTF16LE_TAIL_RUN_RE = re.compile(rb"\x00(?:[\x20-\x7e\t\r\n]\x00){7,}")
 UTF16BE_PRINTABLE_RUN_RE = re.compile(rb"(?:\x00[\x20-\x7e\t\r\n]){8,}")
 UTF32LE_PRINTABLE_RUN_RE = re.compile(rb"(?:[\x20-\x7e\t\r\n]\x00\x00\x00){8,}")
+UTF32LE_TAIL_RUN_RE = re.compile(rb"\x00\x00\x00(?:[\x20-\x7e\t\r\n]\x00\x00\x00){7,}")
 UTF32BE_PRINTABLE_RUN_RE = re.compile(rb"(?:\x00\x00\x00[\x20-\x7e\t\r\n]){8,}")
+STRIDE2_NUL8 = b"\x00" * 8
+PRINTABLE_ASCII_BYTES = frozenset(range(0x20, 0x7F)) | frozenset({9, 10, 13})
 ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 JSON_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
@@ -38,6 +42,12 @@ ZERO_WIDTH_BYTE_SEQS: Tuple[bytes, ...] = (
     *(c.encode("utf-16-le") for c in _ZW_CHARS),
     *(c.encode("utf-16-be") for c in _ZW_CHARS),
     *(c.encode("utf-8") for c in _ZW_CHARS),
+)
+ZERO_WIDTH_BYTES_RE = re.compile(b"|".join(re.escape(s) for s in ZERO_WIDTH_BYTE_SEQS))
+ZW_UTF8_GUARDS: Tuple[bytes, ...] = (b"\xe2\x80", b"\xe2\x81", b"\xef\xbb")
+ZW_UTF16_GUARDS: Tuple[bytes, ...] = (
+    b"\x0b\x20", b"\x0c\x20", b"\x0d\x20", b"\x60\x20", b"\xff\xfe",
+    b"\x20\x0b", b"\x20\x0c", b"\x20\x0d", b"\x20\x60", b"\xfe\xff",
 )
 
 ZIP_MAGICS: Tuple[bytes, ...] = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
@@ -245,6 +255,19 @@ SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("PYPI_TOKEN", re.compile(r"pypi-AgEI[A-Za-z0-9_-]{40,}")),
     ("SENDGRID_API_KEY", re.compile(r"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{24,}")),
     ("TELEGRAM_BOT_TOKEN", re.compile(r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b")),
+    ("AGE_SECRET_KEY", re.compile(r"AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}")),
+    ("HASHICORP_VAULT_TOKEN", re.compile(r"hv[sb]\.[A-Za-z0-9_-]{24,}")),
+    ("SHOPIFY_TOKEN", re.compile(r"shp(?:at|pa|ss|ca)_[a-fA-F0-9]{32}")),
+    ("DIGITALOCEAN_TOKEN", re.compile(r"do[por]_v1_[a-f0-9]{64}")),
+    ("LINEAR_API_KEY", re.compile(r"lin_api_[A-Za-z0-9]{40}")),
+    ("SUPABASE_TOKEN", re.compile(r"sbp_[a-f0-9]{40}")),
+    ("CLOUDFLARE_ORIGIN_CA", re.compile(r"v1\.0-[a-f0-9]{24}-[a-f0-9]{146}")),
+    (
+        "TWILIO_API_KEY",
+        re.compile(r"(?i:twilio[a-z0-9_.\-\s]{0,24}[:=]\s*[\"']?)SK[0-9a-f]{32}"),
+    ),
+    ("AZURE_STORAGE_KEY", re.compile(r"AccountKey=[A-Za-z0-9+/=]{60,120}")),
+    ("URL_BASIC_AUTH", re.compile(r"https?://([^/\s:@]+):([^/\s@]{8,})@([^/\s:]+)")),
 )
 
 BINARY_SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
@@ -254,25 +277,85 @@ BINARY_SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
     for name, rx in SECRET_RULES
 )
 
+# Exact per-rule lowercase literal anchors (every match of a rule MUST contain at least one anchor).
+RULE_ANCHORS_LOW: dict[str, Tuple[str, ...]] = {
+    "GITHUB_TOKEN": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+    "GOOGLE_API_KEY": ("aiza",),
+    "GOOGLE_OAUTH_CLIENT_SECRET": ("gocspx-",),
+    "GOOGLE_OAUTH_ACCESS_TOKEN": ("ya29.",),
+    "API_KEY_SK": ("sk-",),
+    "AWS_ACCESS_KEY": ("akia", "asia"),
+    "PRIVATE_KEY": ("private key",),
+    "GCP_SA_JSON": ("service_account",),
+    "JWT": ("ey", "ew"),
+    "BEARER_TOKEN": ("bearer",),
+    "DB_URL_PASSWORD": ("://",),
+    "STRIPE_KEY": ("sk_live_", "sk_test_", "rk_live_", "rk_test_"),
+    "SLACK_TOKEN": ("xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-", "xapp-"),
+    "SLACK_WEBHOOK": ("hooks.slack.com",),
+    "GITLAB_TOKEN": ("glpat-",),
+    "HUGGINGFACE_TOKEN": ("hf_",),
+    "NPM_TOKEN": ("npm_",),
+    "PYPI_TOKEN": ("pypi-agei",),
+    "SENDGRID_API_KEY": ("sg.",),
+    "TELEGRAM_BOT_TOKEN": (":aa",),
+    "AGE_SECRET_KEY": ("age-secret-key-1",),
+    "HASHICORP_VAULT_TOKEN": ("hvs.", "hvb."),
+    "SHOPIFY_TOKEN": ("shpat_", "shppa_", "shpss_", "shpca_"),
+    "DIGITALOCEAN_TOKEN": ("dop_v1_", "doo_v1_", "dor_v1_"),
+    "LINEAR_API_KEY": ("lin_api_",),
+    "SUPABASE_TOKEN": ("sbp_",),
+    "CLOUDFLARE_ORIGIN_CA": ("v1.0-",),
+    "TWILIO_API_KEY": ("twilio",),
+    "AZURE_STORAGE_KEY": ("accountkey=",),
+    "URL_BASIC_AUTH": ("://",),
+}
+GENERIC_ANCHORS_LOW: Tuple[str, ...] = (
+    "password", "passwd", "pwd", "credential", "api_key", "api-key", "apikey",
+    "client_secret", "client-secret", "access_token", "access-token",
+    "secret_key", "secret-key", "aws_secret", "aws-secret", "auth_token",
+    "auth-token", "private_token", "private-token", "token",
+)
+
 # Fast literal anchors to avoid running expensive regexes on clean chunks.
+# Bare "ey"/"ew" are checked separately in scan_text_for_hits() with a "." gate.
 SCAN_LITERAL_ANCHORS: Tuple[str, ...] = (
     "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AIza", "GOCSPX-",
     "ya29.", "sk-", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "AKIA",
-    "ASIA", "PRIVATE KEY", "service_account", "ey", "ew", "Bearer", "://", "xox",
-    "xapp-", "hooks.slack.com", "glpat-", "hf_", "npm_", "pypi-AgEI", "SG.",
-    ":AA", "password", "passwd", "api_key", "api-key", "apikey", "client_secret",
-    "client-secret", "access_token", "access-token", "secret_key", "secret-key",
-    "aws_secret", "aws-secret", "auth_token", "auth-token", "private_token",
-    "private-token", "token",
+    "ASIA", "PRIVATE KEY", "service_account", "Bearer", "://", "xoxb-", "xoxa-",
+    "xoxp-", "xoxr-", "xoxs-", "xapp-", "hooks.slack.com", "glpat-", "hf_",
+    "npm_", "pypi-AgEI", "SG.", ":AA", "AGE-SECRET-KEY-1", "hvs.", "hvb.",
+    "shpat_", "shppa_", "shpss_", "shpca_", "dop_v1_", "doo_v1_", "dor_v1_",
+    "lin_api_", "sbp_", "v1.0-", "twilio", "AccountKey=", *GENERIC_ANCHORS_LOW,
 )
+SCAN_LITERAL_ANCHORS_LOW: Tuple[str, ...] = tuple(a.lower() for a in SCAN_LITERAL_ANCHORS)
 
+JWT_EY_RE = re.compile(r"ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
+JWT_EW_RE = re.compile(r"ew[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
+# Strip optional leading quote (unused by group(1)) so Python's regex engine skips quickly;
+# pre-check with GENERIC_KEY_SEP_RE avoids scanning chunks that only contain bare keywords like "pwd".
+GENERIC_KEY_SEP_RE = re.compile(
+    r"""(?i)(?:password|passwd|pwd|credential|api[-_]?key|client[-_]?secret|access[-_]?token|secret[-_]?key|aws[-_]?secret[-_]?access[-_]?key|auth[-_]?token|private[-_]?token|token)["']?\s*[:=]"""
+)
 GENERIC_ASSIGNMENT_RE = re.compile(
-    r"""(?i)["']?(?:password|passwd|api[-_]?key|client[-_]?secret|access[-_]?token|secret[-_]?key|aws[-_]?secret[-_]?access[-_]?key|auth[-_]?token|private[-_]?token|token)["']?\s*[:=]\s*["']?([^\s"'`,;)}\]]{16,})"""
+    r"""(?i)(?:password|passwd|pwd|credential|api[-_]?key|client[-_]?secret|access[-_]?token|secret[-_]?key|aws[-_]?secret[-_]?access[-_]?key|auth[-_]?token|private[-_]?token|token)["']?\s*[:=]\s*["']?([^\s"'`,;)}\]]{16,})"""
 )
 PLACEHOLDER_SUBSTRINGS: Tuple[str, ...] = (
     "your_", "example", "placeholder", "dummy", "changeme", "replace_me",
     "xxxx", "****", "test_", "synthetic_", "redact", "sample",
 )
+PLACEHOLDER_MARKER_WORDS = frozenset({
+    "your", "example", "placeholder", "dummy", "changeme", "replace",
+    "synthetic", "redact", "redacted", "sample", "fake", "mock", "stub",
+    "todo", "tbd", "xxx", "xxxx",
+})
+PLACEHOLDER_ALLOWED_WORDS = PLACEHOLDER_MARKER_WORDS | frozenset({
+    "me", "with", "here", "please", "real", "new", "my", "the", "strong", "test",
+    "key", "api", "token", "secret", "password", "passwd", "pwd", "pass",
+    "client", "access", "auth", "private", "credential", "credentials",
+    "value", "val", "string", "str", "foo", "bar", "baz",
+})
+REPEATED_MASK_RE = re.compile(r"^[xX*._\-0]+$")
 
 BINARY_MAGICS: Tuple[bytes, ...] = (
     b"\x89PNG\r\n\x1a\n",

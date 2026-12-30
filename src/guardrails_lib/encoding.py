@@ -14,8 +14,10 @@ from .constants import (
     BINARY_MAGICS,
     JSON_UNICODE_ESCAPE_RE,
     STREAM_CHUNK,
-    ZERO_WIDTH_BYTE_SEQS,
+    ZERO_WIDTH_BYTES_RE,
     ZERO_WIDTH_RE,
+    ZW_UTF16_GUARDS,
+    ZW_UTF8_GUARDS,
 )
 
 
@@ -200,6 +202,13 @@ def detect_text_encoding(head: bytes) -> Optional[str]:
             sample = head[e_lfanew + 4 :]
     if sample and (sample.count(0) / len(sample)) > 0.10:
         return None
+    if len(sample) >= 256:
+        try:
+            codecs.getincrementaldecoder("utf-8")(errors="strict").decode(sample, final=False)
+        except UnicodeDecodeError:
+            valid_bytes = codecs.getincrementaldecoder("utf-8")(errors="ignore").decode(sample, final=False).encode("utf-8")
+            if (len(sample) - len(valid_bytes)) / len(sample) > 0.10:
+                return None
     return "utf-8"
 
 
@@ -210,16 +219,18 @@ def collision_key(value: str) -> str:
 def normalize_for_scan(text: str) -> str:
     if not text:
         return text
-    cleaned = ZERO_WIDTH_RE.sub("", text)
+    cleaned = text if text.isascii() else ZERO_WIDTH_RE.sub("", text)
     if "\\u" in cleaned:
         cleaned = JSON_UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), cleaned)
     return cleaned
 
 
 def strip_zero_width_bytes(raw_buf: bytes) -> bytes:
-    """Remove UTF-32, UTF-16, and UTF-8 zero-width byte sequences before binary string extraction."""
-    out = raw_buf
-    for seq in ZERO_WIDTH_BYTE_SEQS:
-        if seq in out:
-            out = out.replace(seq, b"")
-    return out
+    """Remove UTF-32, UTF-16, and UTF-8 zero-width byte sequences only when lead signatures exist."""
+    if not raw_buf:
+        return raw_buf
+    has_utf8_zw = any(g in raw_buf for g in ZW_UTF8_GUARDS)
+    has_wide_zw = (b"\x00\x00" in raw_buf) or any(g in raw_buf for g in ZW_UTF16_GUARDS)
+    if not has_utf8_zw and not has_wide_zw:
+        return raw_buf
+    return ZERO_WIDTH_BYTES_RE.sub(b"", raw_buf)

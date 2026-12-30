@@ -3,24 +3,28 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import os
 import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import IO, List, Optional, Set, Tuple
 
 from .archives import (
     ScanBudget,
-    has_embedded_unsupported_archive,
+    _scan_office_zip_fileobj,
+    _scan_tar_or_gzip_fileobj,
+    contains_unsupported_archive_magic,
     has_tar_magic,
     is_tar_suffix,
-    is_zip_like_file,
+    is_zip_like_fileobj,
     safe_extract_zip,
-    scan_office_zip_readonly,
-    scan_tar_or_gzip_readonly,
 )
 from .constants import (
+    BIN_CHUNK_OVERLAP,
+    CHUNK_BYTES,
+    CHUNK_OVERLAP,
     DEFAULT_MAX_RAW_BYTES,
     DEFAULT_MAX_RAW_FILES,
     DEFAULT_MAX_SINGLE_BYTES,
@@ -34,11 +38,13 @@ from .constants import (
     SENSITIVE_PATH_REGEXES,
     SENSITIVE_REGEXES,
     STREAM_CHUNK,
+    ZIP_MAGICS,
     GuardrailError,
     GuardrailResult,
 )
 from .encoding import (
     collision_key,
+    detect_text_encoding,
     format_display_path,
     is_gzip_archive,
     parse_bool,
@@ -55,7 +61,12 @@ from .paths import (
     is_build_config_path,
     register_staged_path,
 )
-from .secrets import check_deadline, scan_file_for_secrets
+from .secrets import (
+    check_deadline,
+    scan_binary_runs,
+    scan_fileobj_for_secrets,
+    scan_text_for_hits,
+)
 
 
 def _write_outputs(output_path: Optional[Path], result: GuardrailResult) -> None:
@@ -163,6 +174,77 @@ def _copy_file_with_deadline(src: Path, dst: Path, deadline: Optional[float]) ->
     except Exception:
         dst.unlink(missing_ok=True)
         raise
+
+
+def _inspect_file_single_pass(
+    fh: IO[bytes],
+    rel_disp: str,
+    ext: str,
+    *,
+    deadline: Optional[float],
+) -> Tuple[bytes, bool, List[str], bool]:
+    """Single-pass streaming read returning (magic_head, has_zip_signal, secret_hits, did_scan_secrets)."""
+    head = fh.read(8192)
+    magic_head = head[:512]
+    saw_zip_magic = magic_head[:4].startswith(ZIP_MAGICS)
+    saw_eocd_sig = False
+    saw_lfh_sig = False
+    saw_cd_sig = False
+    scan_secrets_inline = not (ext in OFFICE_ZIP_EXTS and saw_zip_magic)
+    secret_hits: List[str] = []
+
+    enc = detect_text_encoding(head) if scan_secrets_inline else None
+    decoder = codecs.getincrementaldecoder(enc)(errors="ignore") if enc is not None else None
+    is_wide = bool(enc is not None and enc.startswith(("utf-16", "utf-32")))
+    text_tail = ""
+    raw_tail = b""
+
+    def _process_chunk(chunk: bytes) -> None:
+        nonlocal raw_tail, text_tail, saw_eocd_sig, saw_lfh_sig, saw_cd_sig
+        check_deadline(deadline)
+        buf = raw_tail + chunk if raw_tail else chunk
+        if contains_unsupported_archive_magic(buf):
+            raise GuardrailError(
+                f"[UNSUPPORTED_ARCHIVE] Blocked unsupported archive format: {rel_disp}",
+                error_code="UNSUPPORTED_ARCHIVE",
+            )
+        if not saw_zip_magic:
+            if not saw_eocd_sig and b"PK\x05\x06" in buf:
+                saw_eocd_sig = True
+            if not saw_lfh_sig and b"PK\x03\x04" in buf:
+                saw_lfh_sig = True
+            if not saw_cd_sig and b"PK\x01\x02" in buf:
+                saw_cd_sig = True
+        if scan_secrets_inline:
+            if enc is None:
+                scan_binary_runs(buf, secret_hits, include_ascii=True, deadline=deadline)
+            else:
+                assert decoder is not None
+                text = text_tail + decoder.decode(chunk, final=False)
+                scan_text_for_hits(text, secret_hits, deadline=deadline)
+                if is_wide:
+                    scan_binary_runs(buf, secret_hits, include_ascii=True, deadline=deadline)
+                elif b"\x00" in buf:
+                    scan_binary_runs(buf, secret_hits, include_ascii=False, deadline=deadline)
+                text_tail = text[-CHUNK_OVERLAP:]
+        raw_tail = buf[-BIN_CHUNK_OVERLAP:] if len(buf) > BIN_CHUNK_OVERLAP else buf
+
+    if len(head) < 8192:
+        if head:
+            _process_chunk(head)
+    else:
+        fh.seek(0)
+        while True:
+            chunk = fh.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            _process_chunk(chunk)
+
+    if scan_secrets_inline and decoder is not None:
+        scan_text_for_hits(text_tail + decoder.decode(b"", final=True), secret_hits, deadline=deadline)
+
+    has_zip_signal = saw_zip_magic or saw_eocd_sig or (saw_lfh_sig and saw_cd_sig)
+    return magic_head, has_zip_signal, secret_hits, scan_secrets_inline
 
 
 def _pick_error_code(codes: Set[str]) -> str:
@@ -316,6 +398,11 @@ def run_guardrails(
         raw_zip_bytes = 0
         extracted_total = 0
         skipped_nested_count = 0
+        run_budget = ScanBudget(
+            max_bytes=max_unzip_total,
+            max_entries=max_zip_entries,
+            deadline=deadline,
+        )
         for src in zip_files:
             check_deadline(deadline)
             rel = src.relative_to(raw_dir)
@@ -340,6 +427,7 @@ def run_guardrails(
                 show_names=show_names,
                 extracted_total=extracted_total,
                 deadline=deadline,
+                budget=run_budget,
             )
             skipped_nested_count += skipped
             allowed_agent_cfg_count += zip_agent_cfg
@@ -490,76 +578,70 @@ def run_guardrails(
                 violation_codes.add("SIZE_CEILING_EXCEEDED")
                 continue
 
-            # Stream-search entire file for 7z/RAR signatures at any offset.
-            if has_embedded_unsupported_archive(fp, deadline=deadline):
-                raise GuardrailError(
-                    f"[UNSUPPORTED_ARCHIVE] Blocked unsupported archive format: {rel_disp}",
-                    error_code="UNSUPPORTED_ARCHIVE",
-                )
-
-            # Unconditional ZIP structure sniffing (catches prepended/trailing-padded SFX ZIPs on any extension).
-            if ext != ".zip" and is_zip_like_file(fp, deadline=deadline):
-                if ext in OFFICE_ZIP_EXTS:
-                    container_budget = ScanBudget(
-                        max_bytes=max_unzip_total,
-                        max_entries=max_zip_entries,
-                        deadline=deadline,
-                    )
-                    for rule_name in scan_office_zip_readonly(
-                        fp,
-                        rel_disp,
-                        max_zip_entries=max_zip_entries,
-                        max_single_bytes=max_single_bytes,
-                        max_unzip_total=max_unzip_total,
-                        deadline=deadline,
-                        depth=1,
-                        budget=container_budget,
-                    ):
-                        violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
-                        violation_codes.add("SECRET_DETECTED")
-                    continue
-                raise GuardrailError(
-                    f"[DISGUISED_ARCHIVE] Blocked ZIP container with non-.zip extension: {rel_disp}",
-                    error_code="DISGUISED_ARCHIVE",
-                )
-
-            # Direct content scan runs before tar/gzip decoding so fake-magic plaintext reports SUSPECTED_SECRET.
-            file_sha256: Optional[str] = None
-            for rule_name in scan_file_for_secrets(fp, deadline=deadline):
-                if rule_name == "GITHUB_TOKEN" and exempt_set:
-                    if file_sha256 is None:
-                        file_sha256 = sha256_file(fp)
-                    if file_sha256 in exempt_set:
-                        print(
-                            f"::warning::Allowlist exemption applied (exempt_github_token_sha256 exact SHA256 match): {rel_disp}"
-                        )
-                        continue
-                violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
-                violation_codes.add("SECRET_DETECTED")
-
-            with open(fp, "rb") as hfh:
-                magic_head = hfh.read(512)
-            has_tar = is_tar_suffix(fp.name) or has_tar_magic(magic_head)
-            has_real_gz = magic_head.startswith(GZIP_MAGIC) and (is_gzip_archive(magic_head) or ext == ".gz")
-            if has_tar or has_real_gz:
-                container_budget = ScanBudget(
-                    max_bytes=max_unzip_total,
-                    max_entries=max_zip_entries,
-                    deadline=deadline,
-                )
-                for rule_name in scan_tar_or_gzip_readonly(
-                    fp,
+            # Single-pass streaming inspection: 7z/RAR check, ZIP signal sniff, magic header, and secret scan.
+            with open(fp, "rb") as fh:
+                magic_head, has_zip_signal, secret_hits, did_scan_secrets = _inspect_file_single_pass(
+                    fh,
                     rel_disp,
-                    is_tar=has_tar,
-                    max_zip_entries=max_zip_entries,
-                    max_single_bytes=max_single_bytes,
-                    max_unzip_total=max_unzip_total,
+                    ext,
                     deadline=deadline,
-                    depth=1,
-                    budget=container_budget,
-                ):
+                )
+
+                # Unconditional ZIP structure sniffing when a ZIP signal appeared in the single pass.
+                if ext != ".zip" and has_zip_signal and is_zip_like_fileobj(fh, deadline=deadline):
+                    if ext in OFFICE_ZIP_EXTS:
+                        for rule_name in _scan_office_zip_fileobj(
+                            fh,
+                            rel_disp,
+                            depth=1,
+                            max_single_bytes=max_single_bytes,
+                            budget=run_budget,
+                        ):
+                            violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
+                            violation_codes.add("SECRET_DETECTED")
+                        continue
+                    raise GuardrailError(
+                        f"[DISGUISED_ARCHIVE] Blocked ZIP container with non-.zip extension: {rel_disp}",
+                        error_code="DISGUISED_ARCHIVE",
+                    )
+
+                if not did_scan_secrets:
+                    scan_fileobj_for_secrets(fh, secret_hits, deadline=deadline)
+
+                # Direct content scan runs before tar/gzip decoding so fake-magic plaintext reports SUSPECTED_SECRET.
+                file_sha256: Optional[str] = None
+                file_secret_flagged = False
+                for rule_name in secret_hits:
+                    if rule_name == "GITHUB_TOKEN" and exempt_set:
+                        if file_sha256 is None:
+                            file_sha256 = sha256_file(fp)
+                        if file_sha256 in exempt_set:
+                            print(
+                                f"::warning::Allowlist exemption applied (exempt_github_token_sha256 exact SHA256 match): {rel_disp}"
+                            )
+                            continue
                     violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
                     violation_codes.add("SECRET_DETECTED")
+                    file_secret_flagged = True
+
+                has_tar = is_tar_suffix(fp.name) or has_tar_magic(magic_head)
+                has_real_gz = magic_head.startswith(GZIP_MAGIC) and (is_gzip_archive(magic_head) or ext == ".gz")
+                if has_tar or has_real_gz:
+                    try:
+                        for rule_name in _scan_tar_or_gzip_fileobj(
+                            fh,
+                            rel_disp,
+                            is_tar=has_tar,
+                            depth=1,
+                            max_single_bytes=max_single_bytes,
+                            budget=run_budget,
+                        ):
+                            violations.append(f"[SUSPECTED_SECRET:{rule_name}] {rel_disp}")
+                            violation_codes.add("SECRET_DETECTED")
+                    except GuardrailError as exc:
+                        if exc.error_code == "CORRUPT_ZIP" and file_secret_flagged:
+                            continue
+                        raise
 
         if violations:
             lines = ["Sync blocked by security/size/case guardrails:"]
