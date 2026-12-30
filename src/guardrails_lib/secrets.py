@@ -38,6 +38,7 @@ from .constants import (
 )
 from .encoding import detect_text_encoding, normalize_for_scan, strip_zero_width_bytes
 
+
 def shannon_entropy(value: str) -> float:
     if not value:
         return 0.0

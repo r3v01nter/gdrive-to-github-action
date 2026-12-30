@@ -70,6 +70,7 @@ from .secrets import (
     scan_text_for_hits,
 )
 
+
 def _write_outputs(output_path: Path | None, result: GuardrailResult) -> None:
     if not output_path:
         return
@@ -79,11 +80,13 @@ def _write_outputs(output_path: Path | None, result: GuardrailResult) -> None:
         fh.write(f"unzipped_count={result.unzipped_count}\n")
         fh.write(f"skipped_nested_count={result.skipped_nested_count}\n")
 
+
 def _write_error_code(output_path: Path | None, code: str) -> None:
     if not output_path:
         return
     with open(output_path, "a", encoding="utf-8") as fh:
         fh.write(f"error_code={code}\n")
+
 
 _FORBIDDEN_STAGE_EXACT = frozenset(
     Path(p)

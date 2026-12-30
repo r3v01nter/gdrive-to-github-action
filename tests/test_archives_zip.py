@@ -21,7 +21,6 @@ if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
 from _guardrails_test_base import FAKE_GH, GuardrailsTestBase, guardrails  # noqa: E402
-from _guardrails_test_base import GuardrailsTestBase  # noqa: E402
 
 
 class ArchivesZipTestSuite(GuardrailsTestBase):

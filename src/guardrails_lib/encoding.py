@@ -19,6 +19,7 @@ from .constants import (
     ZW_UTF16_GUARDS,
 )
 
+
 def safe_log_str(value: str) -> str:
     """Escape control characters/newlines and neutralize leading GitHub Actions '::' commands."""
     cleaned = re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group(0)):02x}", value)

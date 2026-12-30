@@ -60,7 +60,6 @@ from _guardrails_test_base import (  # noqa: E402
     _make_jwt,
     guardrails,
 )
-from _guardrails_test_base import GuardrailsTestBase, _make_jwt  # noqa: E402
 
 
 class SecretsTestSuite(GuardrailsTestBase):

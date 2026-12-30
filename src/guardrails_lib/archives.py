@@ -68,6 +68,7 @@ from .zip_preflight import (  # noqa: F401
     preflight_zip_entry_count,
 )
 
+
 def safe_extract_zip(
     zip_path: Path,
     dest_dir: Path,
