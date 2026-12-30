@@ -297,7 +297,16 @@ git -C "${RACE_CLONE}" config user.email "racer@example.com"
 cat > "${RACE_BIN}/git" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${1:-}" = "push" ]; then
+args=("\$@")
+i=0
+while [ "\${i}" -lt "\${#args[@]}" ]; do
+  case "\${args[\$i]}" in
+    -c) i=\$((i + 2)) ;;
+    --literal-pathspecs) i=\$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+if [ "\${args[\$i]:-}" = "push" ]; then
   count="\$(cat "${RACE_PUSH_COUNT}")"
   count=\$((count + 1))
   printf '%s\n' "\${count}" > "${RACE_PUSH_COUNT}"
@@ -357,7 +366,16 @@ git -C "${CONFLICT_CLONE}" push -q origin main
 cat > "${CONFLICT_BIN}/git" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${1:-}" = "push" ]; then
+args=("\$@")
+i=0
+while [ "\${i}" -lt "\${#args[@]}" ]; do
+  case "\${args[\$i]}" in
+    -c) i=\$((i + 2)) ;;
+    --literal-pathspecs) i=\$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+if [ "\${args[\$i]:-}" = "push" ]; then
   count="\$(cat "${CONFLICT_PUSH_COUNT}")"
   count=\$((count + 1))
   printf '%s\n' "\${count}" > "${CONFLICT_PUSH_COUNT}"
@@ -785,7 +803,16 @@ printf '0\n' > "${PERM_COUNT}"
 cat > "${PERM_BIN}/git" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${1:-}" = "push" ]; then
+args=("\$@")
+i=0
+while [ "\${i}" -lt "\${#args[@]}" ]; do
+  case "\${args[\$i]}" in
+    -c) i=\$((i + 2)) ;;
+    --literal-pathspecs) i=\$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+if [ "\${args[\$i]:-}" = "push" ]; then
   c="\$(cat "${PERM_COUNT}")"
   c=\$((c + 1))
   printf '%s\n' "\${c}" > "${PERM_COUNT}"
@@ -832,11 +859,20 @@ FAKE_PAT="stub_pat_value_for_askpass_test"
 cat > "${AUTH_BIN}/git" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${1:-}" = "remote" ] && [ "\${2:-}" = "get-url" ]; then
+args=("\$@")
+i=0
+while [ "\${i}" -lt "\${#args[@]}" ]; do
+  case "\${args[\$i]}" in
+    -c) i=\$((i + 2)) ;;
+    --literal-pathspecs) i=\$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+if [ "\${args[\$i]:-}" = "remote" ] && [ "\${args[\$((i + 1))]:-}" = "get-url" ]; then
   echo "https://github.com/example/private-repo.git"
   exit 0
 fi
-if [ "\${1:-}" = "-c" ]; then
+if printf '%s' "\$*" | grep -Fq 'http.https://github.com/.extraheader='; then
   printf '%s\n' "\$*" >> "${AUTH_LOG}"
   if [ -n "\${GIT_ASKPASS:-}" ]; then
     printf '%s\n' "\${GIT_ASKPASS}" > "${AUTH_ASKPATH}"
@@ -1712,7 +1748,16 @@ mkdir -p "${LSR_BIN}"
 cat > "${LSR_BIN}/git" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${1:-}" = "ls-remote" ]; then
+args=("\$@")
+i=0
+while [ "\${i}" -lt "\${#args[@]}" ]; do
+  case "\${args[\$i]}" in
+    -c) i=\$((i + 2)) ;;
+    --literal-pathspecs) i=\$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+if [ "\${args[\$i]:-}" = "ls-remote" ]; then
   echo "fatal: simulated network error" >&2
   exit 128
 fi
