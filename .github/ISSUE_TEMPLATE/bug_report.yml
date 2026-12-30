@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: Action version or commit SHA
-      placeholder: e.g. 9bf1c292... (# v1.3.1)
+      placeholder: e.g. f19fc999... (# v1.4.0)
     validations:
       required: true
   - type: input

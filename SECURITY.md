@@ -6,8 +6,8 @@ This repository contains GitHub Action metadata, shell/Python scripts, workflow 
 
 | Version | Security Support |
 | :--- | :--- |
-| Latest `v1.x` (`v1.3.x`) | Supported (best-effort fixes & advisory notes) |
-| Older `v1.x` releases (`<= v1.2.x`) | Unsupported — upgrade to latest `v1.x` |
+| Latest `v1.x` (`v1.4.x`) | Supported (best-effort fixes & advisory notes) |
+| Older `v1.x` releases (`<= v1.3.x`) | Unsupported — upgrade to latest `v1.x` |
 
 ## Severity Definitions
 
