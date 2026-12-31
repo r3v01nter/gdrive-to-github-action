@@ -29,8 +29,8 @@ jobs:
 
       - name: Sync from Google Drive
         id: gdrive
-        # Pinned to the frozen v1.4.2 full 40-char commit SHA (immutable supply chain).
-        uses: r3v01nter/gdrive-to-github-action@2220b32366357019472b705daf66e295fceb27ef # v1.4.2
+        # Pinned to the frozen v1.4.3 full 40-char commit SHA (immutable supply chain).
+        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_folder_id: ${{ secrets.GDRIVE_FOLDER_ID }}

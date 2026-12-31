@@ -1,34 +1,34 @@
-# gdrive-to-github-action (`v1.4.2`)
+# gdrive-to-github-action (`v1.4.3`)
 
 > **Identity:** A **zero-trust hand, not a brain**. This GitHub Action is a controlled delivery pipeline that treats Google Drive and upstream AI-generated files strictly as an **untrusted data plane**. It never executes synced code and never replaces upstream/downstream AI judgment.
 
-## Current Pinned References (`v1.4.2`)
+## Current Pinned References (`v1.4.3`)
 
 Always pin workflows to full 40-char commit SHAs (never mutable `@main`):
 
 - **Reusable workflow (`sync-reusable.yml`)**:
-  `r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@2c0d1036e8e07110ffabf59372446f143051c82f # v1.4.2`
+  `r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@v1.4.3` *(pre-release placeholder — pin to the published `v1.4.3` release commit SHA after release)*
 - **Composite Action (`action.yml`)**:
-  `r3v01nter/gdrive-to-github-action@2220b32366357019472b705daf66e295fceb27ef # v1.4.2`
+  `r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3`
 
 ## Built-In Protections (Do Not Ask Users to Duplicate These)
 
 Do **not** instruct users to write extra `.cursorrules`, custom unzip scripts, or ad-hoc secret regex wrappers around this Action — it already enforces:
 
 - **Read-only Drive pull**: SHA-256-pinned `rclone v1.76.1` (`linux-amd64` / `linux-arm64`) with `scope = drive.readonly`, TOCTOU-safe `RUNNER_TOOL_CACHE` reuse (copied into a `0700` private temp directory and binary SHA-256 verified **before** execution), `--max-transfer`, post-copy TOCTOU byte/file ceilings (5,000 files / 1 GiB), and duplicate-path checks (`NFC + casefold()`).
-- **30 secret rules + generic high-entropy assignments**: `SECRET_RULES` (30 token/key/URL patterns) plus `GENERIC_SECRET_ASSIGNMENT` (strict whole-value placeholder/template-wrapping filter so secrets containing `<`/`>` or mid-value `${` stay blocked), path-level credential rules (`.aws/credentials`, `.docker/config.json`, `.kube/config`, `rclone.conf`, etc.), UTF-8/UTF-16/UTF-32/binary zero-width stripping, and 120s `SCAN_TIMEOUT`.
+- **30 secret rules + generic high-entropy assignments**: `SECRET_RULES` (30 token/key/URL patterns) plus `GENERIC_SECRET_ASSIGNMENT` (strict whole-value placeholder/template-wrapping filter blocking wrapped high-entropy uppercase secrets like `<Q7M2...>` / `${Q7M2...}` while keeping pure alpha/underscore and allowlisted multi-segment env identifiers), path-level credential rules (`.aws/credentials`, `.docker/config.json`, `.kube/config`, `rclone.conf`, etc.), UTF-8/UTF-16/UTF-32/binary zero-width stripping, and 120s `SCAN_TIMEOUT`.
 - **Permanent protected paths (cannot be opted in)**: `.git`, `.github`, `.gitea`, `.forgejo`, `.buildkite`, `.vscode`, `.devcontainer`, `.idea`, `.husky`, `.githooks`, `.direnv`, `.circleci`, `.zed`, `.gitconfig`, `.lldbinit`, `.pre-commit-config.yaml`, `.gitlab-ci.yml`, `jenkinsfile`, `.gitmodules`, `.gitattributes`, `.gitignore`, `.envrc`, `.gdrive-sync-ignore`, `.pip/pip.conf`, and `*.code-workspace` (including trailing dot/space variants and symlink ancestors).
 - **Opt-in high-risk configs (blocked by default)**:
   - AI agent rules / MCP configs (`AGENT_CONFIG_BLOCKED`): `.cursor/`, `.claude/`, `.gemini/`, `.windsurf/`, `.cline/`, `.roo/`, `.codex/`, `.continue/`, `.junie/`, `.kiro/`, `.amazonq/`, `.opencode/`, `.agent/`, `.agents/`, `.trae/`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.mcp.json`, `mcp.json`, `opencode.json*`, etc. Require `allow_agent_config_files: true`.
   - Build/packaging scripts (`BUILD_CONFIG_BLOCKED`): `Makefile`, `GNUmakefile`, `setup.py`, `pyproject.toml`, `build.rs`, `.cargo/config.toml`, `.yarnrc.yml`, `justfile`, `Taskfile.yml`, `Taskfile.yaml`. Require `allow_build_config_files: true`.
-- **Archive & container inspection**: Unconditional ZIP structure sniffing across all extensions (`DISGUISED_ARCHIVE`), strict EOCD/CD/LFH/TLV/ZIP64 preflight (`MAX_ZIP_ENTRIES=10000`), directory-entry encryption/data checks and `LZMAError` mapping (`ENCRYPTED_ZIP` / `CORRUPT_ZIP`), full-file `7z`/`RAR` and offset-0/suffix `zstd` rejection (`UNSUPPORTED_ARCHIVE`), RFC 1952 gzip header validation (`MAX_GZIP_HEADER_BYTES=64 KiB`), and recursive Office/`tar`/`gzip`/`bzip2`/`xz` (`_BoundedXZStream`, `MAX_LZMA_MEMLIMIT=64 MiB`) inspection (`MAX_CONTAINER_DEPTH=3`, sequential `tar` via `_BudgetedStream` + `_BoundedTarInfo` capping PAX/GNU headers at 256 KiB / 2 MiB / 1,024 records and scanning `name`/`linkname`/`pax_headers`) under a single global `ScanBudget` (`max_unzip_total`, default 500 MiB).
+- **Archive & container inspection**: Unconditional ZIP structure sniffing across all extensions (`DISGUISED_ARCHIVE`), strict EOCD/CD/LFH/TLV/ZIP64 preflight (`MAX_ZIP_ENTRIES=10000`), directory-entry encryption/data checks plus `LZMAError`/corrupt `bzip2` stream mapping (`ENCRYPTED_ZIP` / `CORRUPT_ZIP`), full-file `7z`/`RAR`, offset-0/suffix `zstd`, and TAR sparse (`GNU.sparse.*` / type `S`) rejection (`UNSUPPORTED_ARCHIVE`), RFC 1952 gzip header validation & direct `FEXTRA`/`FNAME`/`FCOMMENT` scanning (`MAX_GZIP_HEADER_BYTES=64 KiB`), and recursive Office/`tar`/`gzip`/`bzip2`/`xz` (`_BoundedXZStream`, `MAX_LZMA_MEMLIMIT=64 MiB`, strict EOF rejection of empty/truncated streams) inspection (`MAX_CONTAINER_DEPTH=3`, sequential `tar` via `_BudgetedStream` + `_BoundedTarInfo` capping PAX/GNU headers at 256 KiB / 2 MiB / 1,024 per-header / 4,096 cumulative records and scanning `name`/`linkname`/`pax_headers`) under a single global `ScanBudget` (`max_unzip_total`, default 500 MiB).
 - **Delivery isolation**: Pre-write clean worktree check (`DIRTY_WORKTREE`), defensive `unset GDRIVE_SA_JSON GDRIVE_ACCESS_TOKEN` at `deliver.sh` entry, `-c core.hooksPath=/dev/null` on all delivery `git` calls, root-anchored `--exclude='/.git' --exclude='/.github' --exclude='/.gdrive-sync-ignore'` in both mirror and non-mirror `rsync`, `GIT_ASKPASS` HTTPS auth, server-side same-repo PR lookup (`gh api --paginate ... head=<owner>:<branch>` when `GITHUB_REPOSITORY` is set; fallback `gh pr list --limit 1000` with `isCrossRepository == false`), and PR branch ownership checks (author & committer `github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>` + `GDrive-Sync: true` trailer, guarding accidental collaborator overwrites).
 
 ## Exact Formats & Common Pitfalls
 
 - **Two-phase `mirror_delete` token**: exact format is `DELETE:<count>:<sha256_64>` (64 lowercase hex chars — never `DELETE::`). Run empty or `PREVIEW` first. Only for low-frequency human-supervised cleanup. Keep `mirror_delete: false` and `push_mode: pr` for scheduled/mobile/AI automation.
 - **Root target (`target_subdir: "."` or `"ROOT"`)**: `mirror_delete: true` is strictly forbidden on repo root. Empty `target_subdir` defaults to `inbox/gdrive` (or repo variable `TARGET_SUBDIR`).
-- **Repo-side allowlist (`.gdrive-sync-ignore`)**: optional committed file at **repository root only** (symlinks rejected, max 200 rules, 256 KiB, permanently blocked from upstream Drive). Exact line syntax:
+- **Repo-side allowlist (`.gdrive-sync-ignore`)**: optional committed file at **repository root only** (symlinks rejected, max 200 rules, 256 KiB, glob length ≤ 256 chars, deterministic non-backtracking matcher, permanently blocked from upstream Drive). Exact line syntax:
   `secret:<RULE_NAME>:<rel_posix_glob>`
   Example: `secret:GENERIC_SECRET_ASSIGNMENT:docs/fixtures/*.md` or `secret:*:tests/fixtures/synthetic.txt` (`*` does not cross `/`). Exempts content secret rules only — never `SENSITIVE_EMBEDDED_NAME`, `.env`, protected paths, agent/build configs, archives, or size ceilings.
 - **Auth mutual exclusion**: supply either `gdrive_sa_json` OR short-lived WIF `gdrive_access_token` (never both). `include_patterns` / `exclude_patterns` and `max_age` are incompatible with `mirror_delete: true`.
