@@ -5,7 +5,9 @@
 [![Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-GDrive%20to%20GitHub%20Sync-blue?logo=github)](https://github.com/marketplace/actions/gdrive-to-github-sync)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-Pull files, `.zip` bundles, and native Google Docs from a Google Drive folder into any GitHub repository with SHA256-pinned `rclone`, hardened archive extraction, AI rules-file backdoor protection, secret scanning, two-phase snapshot deletion, and idempotent Pull Request delivery.
+Pull files, `.zip` bundles, and native Google Docs from a Google Drive folder into any GitHub repository with SHA256-pinned `rclone`, hardened archive extraction, AI rules-file backdoor protection, secret scanning, two-phase snapshot deletion, and idempotent Pull Request delivery — a **zero-trust hand, not a brain**.
+
+> **Mobile & AI App Quick Links:** [llms.txt](./llms.txt) (single-file context card for AI apps) · [docs/AI_MOBILE_GUIDE.md](./docs/AI_MOBILE_GUIDE.md) (3-step low-friction guide + prompt card) · [examples/caller-mobile-auto.yml](./examples/caller-mobile-auto.yml) (scheduled batch PR + optional AI advisory review).
 
 ```mermaid
 flowchart LR

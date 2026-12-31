@@ -1,0 +1,133 @@
+name: Check rclone Update
+
+on:
+  schedule:
+    # Weekly Monday 05:15 UTC
+    - cron: "15 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check-rclone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check pinned rclone against latest upstream release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.request
+
+          VER_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
+
+          pull_text = pathlib.Path("src/pull.sh").read_text(encoding="utf-8")
+          m_pin = re.search(r'^RCLONE_VERSION="([^"]+)"$', pull_text, flags=re.MULTILINE)
+          if not m_pin:
+              print("::error::Could not locate RCLONE_VERSION in src/pull.sh.")
+              sys.exit(1)
+          pinned = m_pin.group(1).strip()
+          mp = VER_RE.fullmatch(pinned)
+          if not mp:
+              print("::error::Pinned RCLONE_VERSION does not match ^v[0-9]+\\.[0-9]+\\.[0-9]+$.")
+              sys.exit(1)
+          pinned_tuple = tuple(int(x) for x in mp.groups())
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/rclone/rclone/releases/latest",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "gdrive-to-github-action-rclone-watch",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+              print(f"::warning::Failed to query latest rclone release ({type(exc).__name__}).")
+              sys.exit(1)
+
+          latest = str(data.get("tag_name", "")).strip()
+          ml = VER_RE.fullmatch(latest)
+          if not ml:
+              print("::error::Upstream tag_name does not match ^v[0-9]+\\.[0-9]+\\.[0-9]+$.")
+              sys.exit(1)
+          latest_tuple = tuple(int(x) for x in ml.groups())
+
+          status_label = "Up to date" if latest_tuple <= pinned_tuple else "Update available"
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("### rclone Upstream Version Check\n\n")
+                  fh.write("| Field | Value |\n| :--- | :--- |\n")
+                  fh.write(f"| Pinned (`src/pull.sh`) | `{pinned}` |\n")
+                  fh.write(f"| Upstream latest | `{latest}` |\n")
+                  fh.write(f"| Status | **{status_label}** |\n")
+
+          if latest_tuple <= pinned_tuple:
+              print(f"[OK] Pinned rclone {pinned} is up to date (latest: {latest}).")
+              sys.exit(0)
+
+          title = f"chore(deps): upstream rclone {latest} available"
+          list_proc = subprocess.run(
+              ["gh", "issue", "list", "--state", "open", "--limit", "100", "--json", "title,url"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              check=False,
+          )
+          if list_proc.returncode != 0:
+              print("::error::Failed to list open issues via gh.")
+              sys.exit(1)
+          open_issues = json.loads(list_proc.stdout or "[]")
+          if any(item.get("title") == title for item in open_issues):
+              print(f"[OK] Open tracking issue already exists for {latest}.")
+              sys.exit(0)
+
+          has_deps_label = False
+          lbl_proc = subprocess.run(
+              ["gh", "label", "list", "--limit", "100", "--json", "name"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              check=False,
+          )
+          if lbl_proc.returncode == 0 and lbl_proc.stdout.strip():
+              labels = json.loads(lbl_proc.stdout)
+              has_deps_label = any(item.get("name") == "dependencies" for item in labels)
+
+          body = (
+              f"A newer upstream `rclone` release is available: **`{latest}`** (currently pinned: `{pinned}`).\n\n"
+              f"- Release notes: https://github.com/rclone/rclone/releases/tag/{latest}\n\n"
+              "### Update Checklist\n"
+              f"1. Bump `RCLONE_VERSION` to `{latest}` in `src/pull.sh`.\n"
+              "2. Update `RCLONE_SHA256_AMD64` and `RCLONE_SHA256_ARM64` in `src/pull.sh` (and matching pinned hashes in `tests/test_pull.sh`).\n"
+              "3. Review upstream security fixes and verify dual-arch CI (including live `rclone :local:` tests) passes before releasing.\n"
+          )
+          cmd = ["gh", "issue", "create", "--title", title, "--body", body]
+          if has_deps_label:
+              cmd.extend(["--label", "dependencies"])
+          create_proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
+          if create_proc.returncode != 0:
+              print("::error::Failed to create rclone update tracking issue.")
+              sys.exit(1)
+          print(f"[INFO] Created tracking issue for rclone {latest}: {create_proc.stdout.strip()}")
+          PYEOF
