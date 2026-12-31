@@ -10,6 +10,8 @@ FILTER_RULES_PY="${SCRIPT_DIR}/filter_rules.py"
 RCLONE_VERSION="v1.76.1"
 RCLONE_SHA256_AMD64="76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31"
 RCLONE_SHA256_ARM64="3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698"
+RCLONE_BIN_SHA256_AMD64="61cf690cecc327eb3d9cfa0fcb2555f1a068c580ab59ae2bbd87f15ddd9c2192"
+RCLONE_BIN_SHA256_ARM64="80f1eda994a7488173c699743d6cfdb03b163ebd7ca39bb782cf0bd2bec889c0"
 
 MAX_RAW_FILES="${MAX_RAW_FILES_OVERRIDE:-5000}"
 MAX_RAW_BYTES="${MAX_RAW_BYTES_OVERRIDE:-1073741824}"   # 1 GiB raw download ceiling
@@ -101,6 +103,7 @@ PULL_TMP_DIR=""
 RAW_DIR=""
 RCLONE_ARCH=""
 RCLONE_SHA256=""
+RCLONE_BIN_SHA256=""
 
 cleanup() {
   local rc=$?
@@ -139,10 +142,12 @@ case "${ARCH_NAME}" in
   x86_64|amd64)
     RCLONE_ARCH="linux-amd64"
     RCLONE_SHA256="${RCLONE_SHA256_AMD64}"
+    RCLONE_BIN_SHA256="${RCLONE_BIN_SHA256_AMD64}"
     ;;
   aarch64|arm64)
     RCLONE_ARCH="linux-arm64"
     RCLONE_SHA256="${RCLONE_SHA256_ARM64}"
+    RCLONE_BIN_SHA256="${RCLONE_BIN_SHA256_ARM64}"
     ;;
   *)
     fail_with "INVALID_INPUT" "Unsupported runner architecture '${ARCH_NAME}'; expected x86_64 or arm64/aarch64."
@@ -165,14 +170,19 @@ if [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
   RCLONE_CACHE_DIR="${RUNNER_TOOL_CACHE}/rclone/${RCLONE_VERSION}/${RCLONE_ARCH}"
   RCLONE_CACHE_BIN="${RCLONE_CACHE_DIR}/rclone"
   if [ -f "${RCLONE_CACHE_BIN}" ] && [ ! -L "${RCLONE_CACHE_BIN}" ] && [ -x "${RCLONE_CACHE_BIN}" ]; then
-    CACHED_VER="$("${RCLONE_CACHE_BIN}" version 2>/dev/null | sed -n '1p' || true)"
-    VER_RE="^rclone ${RCLONE_VERSION//./\\.}([[:space:]-]|$)"
-    if printf '%s' "${CACHED_VER}" | grep -Eq "${VER_RE}"; then
-      RCLONE_BIN="${RCLONE_CACHE_BIN}"
-      RCLONE_CACHE_HIT=true
-      echo "[INFO] Reusing cached rclone binary: ${CACHED_VER}"
+    # Strictly verify cached binary SHA-256 BEFORE executing it.
+    if ! echo "${RCLONE_BIN_SHA256}  ${RCLONE_CACHE_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+      echo "[WARNING] Cached rclone binary failed SHA-256 verification; discarding cache and downloading verified release."
     else
-      echo "[INFO] Ignoring stale cached rclone binary (got '${CACHED_VER:-none}', expected '${RCLONE_VERSION}')."
+      CACHED_VER="$("${RCLONE_CACHE_BIN}" version 2>/dev/null | sed -n '1p' || true)"
+      VER_RE="^rclone ${RCLONE_VERSION//./\\.}([[:space:]-]|$)"
+      if printf '%s' "${CACHED_VER}" | grep -Eq "${VER_RE}"; then
+        RCLONE_BIN="${RCLONE_CACHE_BIN}"
+        RCLONE_CACHE_HIT=true
+        echo "[INFO] Reusing cached rclone binary (SHA-256 verified): ${CACHED_VER}"
+      else
+        echo "[INFO] Ignoring stale cached rclone binary (got '${CACHED_VER:-none}', expected '${RCLONE_VERSION}')."
+      fi
     fi
   fi
 fi
@@ -189,6 +199,9 @@ if [ "${RCLONE_CACHE_HIT}" != "true" ]; then
   unzip -q -o "${RCLONE_DL}/${RCLONE_ZIP}" -d "${RCLONE_DL}"
   install -m 755 "${RCLONE_DL}/rclone-${RCLONE_VERSION}-${RCLONE_ARCH}/rclone" "${RCLONE_BIN}"
   rm -rf "${RCLONE_DL}"
+  if ! echo "${RCLONE_BIN_SHA256}  ${RCLONE_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+    fail_with "PULL_FAILED" "SHA-256 verification failed for extracted rclone binary (${RCLONE_ARCH})."
+  fi
   if [ -n "${RCLONE_CACHE_BIN}" ] && mkdir -p "${RCLONE_CACHE_DIR}" 2>/dev/null && [ -w "${RCLONE_CACHE_DIR}" ]; then
     CACHE_TMP="${RCLONE_CACHE_DIR}/.rclone.tmp.$$"
     if install -m 755 "${RCLONE_BIN}" "${CACHE_TMP}" 2>/dev/null && mv -f "${CACHE_TMP}" "${RCLONE_CACHE_BIN}" 2>/dev/null; then

@@ -63,11 +63,22 @@ def is_valid_jwt_candidate(token: str) -> bool:
             return False
     return True
 
+def _is_template_wrapped(val: str) -> bool:
+    if val.startswith("<") and val.endswith(">") and len(val) >= 3 and not any(ch.isspace() for ch in val):
+        return True
+    if val.startswith("${") and val.endswith("}") and len(val) >= 4:
+        return True
+    if val.startswith("{{") and val.endswith("}}") and len(val) >= 5:
+        return True
+    if val.startswith("$(") and val.endswith(")") and len(val) >= 4:
+        return True
+    return False
+
 def is_placeholder_value(val: str) -> bool:
     """Return True only when the entire candidate value is a template or placeholder phrase."""
     if not val:
         return True
-    if "<" in val or ">" in val or val.startswith(("${", "{{")):
+    if _is_template_wrapped(val):
         return True
     if REPEATED_MASK_RE.fullmatch(val):
         return True
@@ -81,9 +92,8 @@ def is_placeholder_value(val: str) -> bool:
 def is_high_signal_url_basic_auth(user: str, password: str, host: str) -> bool:
     if not user or not password or not host:
         return False
-    for part in (user, password, host):
-        if any(marker in part for marker in ("<", ">", "${", "{{", "}}", "$(")):
-            return False
+    if _is_template_wrapped(user) or _is_template_wrapped(password) or _is_template_wrapped(host):
+        return False
     if is_placeholder_value(password) or is_placeholder_value(user):
         return False
     low_pw = password.lower()

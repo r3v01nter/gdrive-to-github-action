@@ -51,12 +51,16 @@ jobs:
               sys.exit(1)
           pinned_tuple = tuple(int(x) for x in mp.groups())
 
+          req_headers = {
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "gdrive-to-github-action-rclone-watch",
+          }
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          if gh_token:
+              req_headers["Authorization"] = f"Bearer {gh_token}"
           req = urllib.request.Request(
               "https://api.github.com/repos/rclone/rclone/releases/latest",
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "User-Agent": "gdrive-to-github-action-rclone-watch",
-              },
+              headers=req_headers,
           )
           try:
               with urllib.request.urlopen(req, timeout=20) as resp:
@@ -119,7 +123,7 @@ jobs:
               f"- Release notes: https://github.com/rclone/rclone/releases/tag/{latest}\n\n"
               "### Update Checklist\n"
               f"1. Bump `RCLONE_VERSION` to `{latest}` in `src/pull.sh`.\n"
-              "2. Update `RCLONE_SHA256_AMD64` and `RCLONE_SHA256_ARM64` in `src/pull.sh` (and matching pinned hashes in `tests/test_pull.sh`).\n"
+              "2. Update `RCLONE_SHA256_AMD64`, `RCLONE_SHA256_ARM64`, `RCLONE_BIN_SHA256_AMD64`, and `RCLONE_BIN_SHA256_ARM64` in `src/pull.sh` (and matching pinned hashes in `tests/test_pull.sh`).\n"
               "3. Review upstream security fixes and verify dual-arch CI (including live `rclone :local:` tests) passes before releasing.\n"
           )
           cmd = ["gh", "issue", "create", "--title", title, "--body", body]

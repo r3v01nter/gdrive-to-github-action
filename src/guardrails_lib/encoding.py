@@ -11,10 +11,15 @@ from pathlib import Path
 
 from .constants import (
     BINARY_MAGICS,
+    BZIP2_BLOCK_MAGIC,
+    BZIP2_MAGIC_PREFIX,
     JSON_UNICODE_ESCAPE_RE,
     STREAM_CHUNK,
+    XZ_MAGIC,
     ZERO_WIDTH_BYTES_RE,
     ZERO_WIDTH_RE,
+    ZSTD_MAGIC,
+    ZSTD_SUFFIXES,
     ZW_UTF8_GUARDS,
     ZW_UTF16_GUARDS,
 )
@@ -107,6 +112,23 @@ def is_gzip_archive(head: bytes) -> bool:
         and has_real_binary_evidence(head[10:])
     )
 
+def is_bzip2_archive(head: bytes) -> bool:
+    return (
+        len(head) >= 10
+        and head[:3] == BZIP2_MAGIC_PREFIX
+        and head[3:4] in b"123456789"
+        and head[4:10] == BZIP2_BLOCK_MAGIC
+    )
+
+def is_xz_archive(head: bytes) -> bool:
+    return head.startswith(XZ_MAGIC)
+
+def is_zstd_archive(head: bytes) -> bool:
+    return head.startswith(ZSTD_MAGIC)
+
+def is_zstd_suffix(name: str) -> bool:
+    return name.lower().endswith(ZSTD_SUFFIXES)
+
 def is_jpeg_image(head: bytes) -> bool:
     if len(head) <= 4 or head[:3] != b"\xff\xd8\xff":
         return False
@@ -133,6 +155,8 @@ def is_known_binary_header(head: bytes) -> bool:
         or is_pe_executable(head)
         or is_id3v2_audio(head)
         or is_gzip_archive(head)
+        or is_bzip2_archive(head)
+        or is_xz_archive(head)
         or is_jpeg_image(head)
         or is_ascii_magic_binary(head)
     )

@@ -32,7 +32,7 @@ open_pr() {
   local pr_url existing_url err_file err_msg
 
   err_file="$(mktemp)"
-  if ! existing_url="$(gh pr list --base "${pr_base}" --head "${PR_HEAD}" --state open --json url --jq '.[0].url // ""' 2>"${err_file}")"; then
+  if ! existing_url="$(gh pr list --base "${pr_base}" --head "${PR_HEAD}" --state open --limit 100 --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // ""' 2>"${err_file}")"; then
     err_msg="$(cat "${err_file}")"
     rm -f "${err_file}"
     handle_gh_error "list open Pull Requests" "${err_msg}"

@@ -8,6 +8,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PULL_SH="${REPO_ROOT}/src/pull.sh"
 PINNED_SHA256_AMD64="76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31"
 PINNED_SHA256_ARM64="3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698"
+PINNED_BIN_SHA256_AMD64="61cf690cecc327eb3d9cfa0fcb2555f1a068c580ab59ae2bbd87f15ddd9c2192"
+PINNED_BIN_SHA256_ARM64="80f1eda994a7488173c699743d6cfdb03b163ebd7ca39bb782cf0bd2bec889c0"
 VALID_SA='{"type":"service_account","project_id":"test","client_email":"svc@test.iam.gserviceaccount.com","private_key":"stub-key-material"}'
 
 TMP_ROOT="$(mktemp -d)"
@@ -73,14 +75,26 @@ cat > "${FAKE_BIN}/sha256sum" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 line="\$(cat)"
-expected="\${EXPECTED_PINNED_SHA256:-${PINNED_SHA256_AMD64}}"
-case "\${line}" in
-  "\${expected}  "*) exit 0 ;;
-  *)
-    echo "stub sha256sum: unexpected hash line: \${line} (expected \${expected})" >&2
+hash="\${line%%  *}"
+target="\${line#*  }"
+if [[ "\${target}" == *.zip ]]; then
+  expected="\${EXPECTED_PINNED_SHA256:-${PINNED_SHA256_AMD64}}"
+  if [ "\${hash}" != "\${expected}" ]; then
+    echo "stub sha256sum: unexpected archive hash line: \${line} (expected \${expected})" >&2
     exit 1
-    ;;
-esac
+  fi
+  exit 0
+fi
+expected_bin="\${EXPECTED_PINNED_BIN_SHA256:-${PINNED_BIN_SHA256_AMD64}}"
+if [ "\${hash}" != "\${expected_bin}" ]; then
+  echo "stub sha256sum: unexpected binary hash line: \${line} (expected \${expected_bin})" >&2
+  exit 1
+fi
+if [ -f "\${target}" ] && grep -q 'TAMPERED_RCLONE_MARKER' "\${target}"; then
+  echo "stub sha256sum: tampered binary detected: \${target}" >&2
+  exit 1
+fi
+exit 0
 EOF
 chmod +x "${FAKE_BIN}/sha256sum"
 
@@ -626,6 +640,29 @@ printf '%s' "${OUT_CACHE_STALE}" | grep -q 'Ignoring stale cached rclone binary'
 [ -s "${CURL_LOG_STALE}" ]
 "${CACHED_BIN}" version | grep -q 'rclone v1.76.1-stub'
 assert_creds_cleaned "cache_stale"
+
+# 15d. Task #40: tampered cached binary MUST fail SHA-256 BEFORE execution (marker never created)
+TAMPER_MARKER="${TMP_ROOT}/tampered_executed.marker"
+CURL_LOG_TAMPER="${TMP_ROOT}/curl_tamper.log"
+: > "${CURL_LOG_TAMPER}"
+rm -f "${TAMPER_MARKER}"
+cat > "${CACHED_BIN}" <<EOF
+#!/usr/bin/env bash
+# TAMPERED_RCLONE_MARKER
+: > "${TAMPER_MARKER}"
+echo "rclone v1.76.1-fake"
+exit 0
+EOF
+chmod +x "${CACHED_BIN}"
+OUT_CACHE_TAMPER="$(run_pull "cache_tamper" RUNNER_TOOL_CACHE="${TOOL_CACHE}" FAKE_CURL_LOG="${CURL_LOG_TAMPER}" 2>&1)"
+if [ -e "${TAMPER_MARKER}" ]; then
+  echo "::error::[FAIL] tampered cached rclone binary was executed before SHA-256 verification!"
+  exit 1
+fi
+printf '%s' "${OUT_CACHE_TAMPER}" | grep -q 'failed SHA-256 verification; discarding cache'
+[ -s "${CURL_LOG_TAMPER}" ]
+"${CACHED_BIN}" version | grep -q 'rclone v1.76.1-stub'
+assert_creds_cleaned "cache_tamper"
 echo "[PASS] pull-task34-runner-tool-cache-reuse-and-invalidation"
 
 echo "All pull.sh offline tests passed."

@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
 import json
+import lzma
 import pathlib
 import struct
 import sys
 import tarfile
+import time
 import unittest
 import zipfile
 import zlib
@@ -641,6 +644,154 @@ class ArchivesContainersTestSuite(GuardrailsTestBase):
             self._run_case(setup_benign, max_single_bytes=4 * 1024 * 1024, max_unzip_total=8 * 1024 * 1024).staged_count,
             1,
         )
+
+    def test_bzip2_xz_recursive_scan_and_zstd_blocking(self):
+        def _make_tar_bytes(member_name: str, payload: bytes, mode: str) -> bytes:
+            bio = io.BytesIO()
+            with tarfile.open(fileobj=bio, mode=mode) as tf:
+                info = tarfile.TarInfo(name=member_name)
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            return bio.getvalue()
+
+        secret_bytes = f"tok={FAKE_GH}\n".encode()
+
+        # 1) leak.bz2, leak.xz, renamed tar.bz2/tar.xz, and nested in .docx/.zip -> SECRET_DETECTED (no echo)
+        cases = {
+            "leak.bz2": bz2.compress(secret_bytes),
+            "leak.xz": lzma.compress(secret_bytes),
+            "notes_bz2.md": _make_tar_bytes("inner/doc.txt", secret_bytes, "w:bz2"),
+            "notes_xz.md": _make_tar_bytes("inner/doc.txt", secret_bytes, "w:xz"),
+        }
+        for fname, data in cases.items():
+            with self.subTest(secret_archive=fname):
+                def setup_leak(raw: pathlib.Path, target: pathlib.Path, fn: str = fname, d: bytes = data) -> None:
+                    (raw / fn).write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_leak)
+                self.assertEqual(ctx.exception.error_code, "SECRET_DETECTED")
+                self.assertNotIn(FAKE_GH, str(ctx.exception))
+
+        for outer_ext, inner_name, inner_data in (
+            (".docx", "word/extra.bz2", bz2.compress(secret_bytes)),
+            (".docx", "word/extra.xz", lzma.compress(secret_bytes)),
+            (".zip", "extra.bz2", bz2.compress(secret_bytes)),
+            (".zip", "extra.xz", lzma.compress(secret_bytes)),
+        ):
+            with self.subTest(outer=outer_ext, inner=inner_name):
+                def setup_nested(raw: pathlib.Path, target: pathlib.Path, oe: str = outer_ext, inn: str = inner_name, d: bytes = inner_data) -> None:
+                    with zipfile.ZipFile(raw / f"wrap{oe}", "w") as zf:
+                        zf.writestr(inn, d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_nested)
+                self.assertEqual(ctx.exception.error_code, "SECRET_DETECTED")
+                self.assertNotIn(FAKE_GH, str(ctx.exception))
+
+        # 2) Clean bz2 / xz / tar.bz2 / tar.xz pass cleanly
+        def setup_clean(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "ok.bz2").write_bytes(bz2.compress(b"clean text\n"))
+            (raw / "ok.xz").write_bytes(lzma.compress(b"clean text\n"))
+            (raw / "ok.tar.bz2").write_bytes(_make_tar_bytes("ok.txt", b"clean\n", "w:bz2"))
+            (raw / "ok.tar.xz").write_bytes(_make_tar_bytes("ok.txt", b"clean\n", "w:xz"))
+
+        self.assertEqual(self._run_case(setup_clean).staged_count, 4)
+
+        # 3) 4-layer nested bz2 & xz -> DISGUISED_ARCHIVE
+        b4 = b"plain\n"
+        x4 = b"plain\n"
+        for _ in range(4):
+            b4 = bz2.compress(b4)
+            x4 = lzma.compress(x4)
+        for fn, blob in (("deep.bz2", b4), ("deep.xz", x4)):
+            with self.subTest(deep=fn):
+                def setup_deep(raw: pathlib.Path, target: pathlib.Path, n: str = fn, d: bytes = blob) -> None:
+                    (raw / n).write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_deep)
+                self.assertEqual(ctx.exception.error_code, "DISGUISED_ARCHIVE")
+
+        # 4) bz2 / xz bomb exceeding ScanBudget -> SIZE_CEILING_EXCEEDED
+        for fn, blob in (("bomb.bz2", bz2.compress(b"A" * (600 * 1024))), ("bomb.xz", lzma.compress(b"A" * (600 * 1024)))):
+            with self.subTest(bomb=fn):
+                def setup_bomb(raw: pathlib.Path, target: pathlib.Path, n: str = fn, d: bytes = blob) -> None:
+                    (raw / n).write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_bomb, max_single_bytes=1024 * 1024, max_unzip_total=256 * 1024)
+                self.assertEqual(ctx.exception.error_code, "SIZE_CEILING_EXCEEDED")
+
+        # 5) Fake bz2 / xz magic + plaintext secret -> SECRET_DETECTED (not masked by CORRUPT_ZIP)
+        for fn, blob in (
+            ("fake.bz2", b"BZh9\x31\x41\x59\x26\x53\x59" + secret_bytes + b"garbage"),
+            ("fake.xz", b"\xfd7zXZ\x00" + secret_bytes + b"garbage"),
+        ):
+            with self.subTest(fake_magic=fn):
+                def setup_fake(raw: pathlib.Path, target: pathlib.Path, n: str = fn, d: bytes = blob) -> None:
+                    (raw / n).write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_fake)
+                self.assertEqual(ctx.exception.error_code, "SECRET_DETECTED")
+                self.assertNotIn(FAKE_GH, str(ctx.exception))
+
+        # 6) zstd archives (by suffix, offset-0 magic on .md, and inside .docx) -> UNSUPPORTED_ARCHIVE
+        zstd_blob = b"\x28\xb5\x2f\xfd" + b"\x00\x58\x00\x00" + b"payload"
+        for fn, blob in (("pack.zst", b"not-even-magic"), ("pack.tar.zst", b"x"), ("notes.md", zstd_blob)):
+            with self.subTest(zstd=fn):
+                def setup_zstd(raw: pathlib.Path, target: pathlib.Path, n: str = fn, d: bytes = blob) -> None:
+                    (raw / n).write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_zstd)
+                self.assertEqual(ctx.exception.error_code, "UNSUPPORTED_ARCHIVE")
+
+        def setup_docx_zstd(raw: pathlib.Path, target: pathlib.Path) -> None:
+            with zipfile.ZipFile(raw / "inner_zstd.docx", "w") as zf:
+                zf.writestr("word/blob.bin", zstd_blob)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_dz:
+            self._run_case(setup_docx_zstd)
+        self.assertEqual(ctx_dz.exception.error_code, "UNSUPPORTED_ARCHIVE")
+
+    def test_tar_pax_oversized_header_blocked_by_budgeted_stream(self):
+        # Build a .tar.gz (< 32 KiB compressed) carrying a 2 MiB PAX global header ('g').
+        pax_val = b"A" * (2 * 1024 * 1024)
+        pax_rec = b"comment=" + pax_val + b"\n"
+        # Format PAX record: "<total_len> <record>"
+        rec_len = len(pax_rec) + len(str(len(pax_rec))) + 1
+        while True:
+            prefix = f"{rec_len} ".encode("ascii")
+            total = len(prefix) + len(pax_rec)
+            if total == rec_len:
+                break
+            rec_len = total
+        pax_payload = f"{rec_len} ".encode("ascii") + pax_rec
+
+        tar_bio = io.BytesIO()
+        with tarfile.open(fileobj=tar_bio, mode="w", format=tarfile.PAX_FORMAT) as tf:
+            pax_info = tarfile.TarInfo(name="pax_global_header")
+            pax_info.type = tarfile.XGLTYPE
+            pax_info.size = len(pax_payload)
+            tf.addfile(pax_info, io.BytesIO(pax_payload))
+            data = b"tiny\n"
+            f_info = tarfile.TarInfo(name="ok.txt")
+            f_info.size = len(data)
+            tf.addfile(f_info, io.BytesIO(data))
+        tgz = gzip.compress(tar_bio.getvalue(), compresslevel=9)
+        self.assertLess(len(tgz), 32 * 1024)
+
+        def setup_pax(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "pax_bomb.tar.gz").write_bytes(tgz)
+
+        t0 = time.monotonic()
+        with self.assertRaises(guardrails.GuardrailError) as ctx:
+            self._run_case(setup_pax, max_single_bytes=4 * 1024 * 1024, max_unzip_total=512 * 1024)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(ctx.exception.error_code, "SIZE_CEILING_EXCEEDED")
+        self.assertLess(elapsed, 2.0)
 
 
 if __name__ == "__main__":

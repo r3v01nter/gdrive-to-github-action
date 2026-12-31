@@ -44,7 +44,7 @@ jobs:
 
   ai_advisory_review:
     needs: sync
-    if: ${{ needs.sync.outputs.pr_url != '' && vars.ENABLE_AI_PR_REVIEW == 'true' }}
+    if: ${{ needs.sync.outputs.has_changes == 'true' && needs.sync.outputs.pr_url != '' && vars.ENABLE_AI_PR_REVIEW == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

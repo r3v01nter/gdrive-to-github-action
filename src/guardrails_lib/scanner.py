@@ -46,7 +46,11 @@ from .encoding import (
     collision_key,
     detect_text_encoding,
     format_display_path,
+    is_bzip2_archive,
     is_gzip_archive,
+    is_xz_archive,
+    is_zstd_archive,
+    is_zstd_suffix,
     parse_bool,
     safe_log_str,
     sha256_file,
@@ -641,14 +645,30 @@ def run_guardrails(
                     violation_codes.add("SECRET_DETECTED")
                     file_secret_flagged = True
 
+                if is_zstd_archive(magic_head) or is_zstd_suffix(fp.name):
+                    raise GuardrailError(
+                        f"[UNSUPPORTED_ARCHIVE] Blocked unsupported zstd archive format: {rel_disp}",
+                        error_code="UNSUPPORTED_ARCHIVE",
+                    )
+
                 has_tar = is_tar_suffix(fp.name) or has_tar_magic(magic_head)
                 has_real_gz = magic_head.startswith(GZIP_MAGIC) and (is_gzip_archive(magic_head) or ext == ".gz")
-                if has_tar or has_real_gz:
+                has_bz2 = is_bzip2_archive(magic_head) or ext == ".bz2"
+                has_xz = is_xz_archive(magic_head) or ext == ".xz"
+                if has_tar or has_real_gz or has_bz2 or has_xz:
+                    comp: str | None = None
+                    if has_real_gz:
+                        comp = "gz"
+                    elif has_bz2:
+                        comp = "bz2"
+                    elif has_xz:
+                        comp = "xz"
                     try:
                         for rule_name in _scan_tar_or_gzip_fileobj(
                             fh,
                             rel_disp,
                             is_tar=has_tar,
+                            compression=comp,
                             depth=1,
                             max_single_bytes=max_single_bytes,
                             budget=run_budget,

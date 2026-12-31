@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import bisect
+import bz2
+import contextlib
 import gzip
 import io
 import lzma
@@ -27,7 +29,14 @@ from .constants import (
     ZIP_MAGICS,
     GuardrailError,
 )
-from .encoding import decode_zip_name, is_gzip_archive
+from .encoding import (
+    decode_zip_name,
+    is_bzip2_archive,
+    is_gzip_archive,
+    is_xz_archive,
+    is_zstd_archive,
+    is_zstd_suffix,
+)
 from .paths import has_permanent_protected_part
 from .secrets import check_deadline, scan_binary_runs, scan_fileobj_for_secrets, scan_text_for_hits
 from .zip_preflight import (
@@ -501,12 +510,50 @@ def _scan_stream_range(
             budget=budget,
         )
 
+class _BudgetedStream:
+    """Read-through wrapper charging every decompressed byte against ScanBudget and deadline."""
+
+    def __init__(
+        self,
+        raw: IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile,
+        label: str,
+        budget: ScanBudget,
+    ) -> None:
+        self._raw = raw
+        self._label = label
+        self._budget = budget
+
+    def read(self, size: int = -1) -> bytes:
+        check_deadline(self._budget.deadline)
+        if size == 0:
+            return b""
+        if size is None or size < 0 or size > STREAM_CHUNK:
+            buf = bytearray()
+            remaining = None if (size is None or size < 0) else size
+            while remaining is None or remaining > 0:
+                check_deadline(self._budget.deadline)
+                to_read = STREAM_CHUNK if remaining is None else min(STREAM_CHUNK, remaining)
+                chunk = self._raw.read(to_read)
+                if not chunk:
+                    break
+                self._budget.consume_bytes(len(chunk), self._label)
+                buf.extend(chunk)
+                if remaining is not None:
+                    remaining -= len(chunk)
+            return bytes(buf)
+        chunk = self._raw.read(size)
+        if chunk:
+            self._budget.consume_bytes(len(chunk), self._label)
+        return chunk
+
+
 def _spool_member_stream(
-    src: IO[bytes] | gzip.GzipFile,
+    src: IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile,
     label: str,
     *,
     max_single_bytes: int,
     budget: ScanBudget,
+    charge_budget: bool = True,
 ) -> tempfile.SpooledTemporaryFile[bytes]:
     spool: tempfile.SpooledTemporaryFile[bytes] = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
     written = 0
@@ -522,7 +569,8 @@ def _spool_member_stream(
                     f"Blocked oversized archive member ({label}): exceeded single-entry byte ceiling.",
                     error_code="SIZE_CEILING_EXCEEDED",
                 )
-            budget.consume_bytes(len(buf), label)
+            if charge_budget:
+                budget.consume_bytes(len(buf), label)
             spool.write(buf)
         spool.seek(0)
         return spool
@@ -548,6 +596,11 @@ def _inspect_spooled_stream(
         )
     spool.seek(0)
     head = spool.read(512)
+    if is_zstd_archive(head) or is_zstd_suffix(member_name):
+        raise GuardrailError(
+            f"[UNSUPPORTED_ARCHIVE] Blocked unsupported zstd archive inside container: {rel_disp}",
+            error_code="UNSUPPORTED_ARCHIVE",
+        )
     if is_zip_like_fileobj(spool, deadline=budget.deadline):
         if depth >= MAX_CONTAINER_DEPTH:
             raise GuardrailError(
@@ -566,29 +619,47 @@ def _inspect_spooled_stream(
         return
 
     # Always run direct content scan first so fake-magic plaintext reports SUSPECTED_SECRET.
-    scan_fileobj_for_secrets(spool, hits, deadline=budget.deadline)
+    direct_hits: list[str] = []
+    scan_fileobj_for_secrets(spool, direct_hits, deadline=budget.deadline)
+    _merge_hits(hits, direct_hits)
 
+    low_member = member_name.lower()
     tar_like = is_tar_suffix(member_name) or has_tar_magic(head)
-    gz_like = head.startswith(GZIP_MAGIC) and (is_gzip_archive(head) or member_name.lower().endswith(".gz"))
-    if tar_like or gz_like:
+    gz_like = head.startswith(GZIP_MAGIC) and (is_gzip_archive(head) or low_member.endswith(".gz"))
+    bz2_like = is_bzip2_archive(head) or low_member.endswith(".bz2")
+    xz_like = is_xz_archive(head) or low_member.endswith(".xz")
+    if tar_like or gz_like or bz2_like or xz_like:
         if depth >= MAX_CONTAINER_DEPTH:
             raise GuardrailError(
                 f"[DISGUISED_ARCHIVE] Container nesting depth exceeded limit ({MAX_CONTAINER_DEPTH}): {rel_disp}",
                 error_code="DISGUISED_ARCHIVE",
             )
+        comp: str | None = None
+        if gz_like:
+            comp = "gz"
+        elif bz2_like:
+            comp = "bz2"
+        elif xz_like:
+            comp = "xz"
         spool.seek(0)
-        nested_hits = _scan_tar_or_gzip_fileobj(
-            spool,
-            rel_disp,
-            is_tar=tar_like,
-            depth=depth + 1,
-            max_single_bytes=max_single_bytes,
-            budget=budget,
-        )
-        _merge_hits(hits, nested_hits)
+        try:
+            nested_hits = _scan_tar_or_gzip_fileobj(
+                spool,
+                rel_disp,
+                is_tar=tar_like,
+                compression=comp,
+                depth=depth + 1,
+                max_single_bytes=max_single_bytes,
+                budget=budget,
+            )
+            _merge_hits(hits, nested_hits)
+        except GuardrailError as exc:
+            if exc.error_code == "CORRUPT_ZIP" and direct_hits:
+                return
+            raise
 
 def _inspect_member_stream(
-    src: IO[bytes] | gzip.GzipFile,
+    src: IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile,
     member_name: str,
     rel_disp: str,
     hits: list[str],
@@ -596,8 +667,15 @@ def _inspect_member_stream(
     depth: int,
     max_single_bytes: int,
     budget: ScanBudget,
+    charge_budget: bool = True,
 ) -> None:
-    spool = _spool_member_stream(src, rel_disp, max_single_bytes=max_single_bytes, budget=budget)
+    spool = _spool_member_stream(
+        src,
+        rel_disp,
+        max_single_bytes=max_single_bytes,
+        budget=budget,
+        charge_budget=charge_budget,
+    )
     try:
         _inspect_spooled_stream(
             spool,
@@ -886,6 +964,19 @@ def scan_office_zip_readonly(
             budget=active_budget,
         )
 
+def _open_decompressed_stream(
+    fh: IO[bytes],
+    compression: str | None,
+) -> contextlib.AbstractContextManager[IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile]:
+    if compression == "gz":
+        return gzip.GzipFile(fileobj=fh, mode="rb")
+    if compression == "bz2":
+        return bz2.BZ2File(fh, mode="rb")
+    if compression == "xz":
+        return lzma.LZMAFile(fh, mode="rb")
+    return contextlib.nullcontext(fh)
+
+
 def _scan_tar_or_gzip_fileobj(
     fh: IO[bytes],
     rel_disp: str,
@@ -894,74 +985,94 @@ def _scan_tar_or_gzip_fileobj(
     depth: int,
     max_single_bytes: int,
     budget: ScanBudget,
+    compression: str | None = None,
 ) -> list[str]:
     if depth > MAX_CONTAINER_DEPTH:
         raise GuardrailError(
             f"[DISGUISED_ARCHIVE] Container nesting depth exceeded limit ({MAX_CONTAINER_DEPTH}): {rel_disp}",
             error_code="DISGUISED_ARCHIVE",
         )
+    fh.seek(0)
+    head = fh.read(512)
+    fh.seek(0)
+    detected_comp = compression
+    if detected_comp is None:
+        low_rel = rel_disp.lower()
+        if head.startswith(GZIP_MAGIC) and (is_gzip_archive(head) or low_rel.endswith((".gz", ".tgz", ".tar.gz"))):
+            detected_comp = "gz"
+        elif is_bzip2_archive(head) or low_rel.endswith((".bz2", ".tbz2", ".tar.bz2")):
+            detected_comp = "bz2"
+        elif is_xz_archive(head) or low_rel.endswith((".xz", ".txz", ".tar.xz")):
+            detected_comp = "xz"
+
     hits: list[str] = []
     if is_tar:
         try:
-            fh.seek(0)
-            with tarfile.open(fileobj=fh, mode="r:*") as tf:
-                for member in tf:
-                    check_deadline(budget.deadline)
-                    budget.consume_entry(rel_disp)
-                    mname = member.name.replace("\\", "/")
-                    if "\x00" in mname or mname.startswith("/") or re.match(r"^[A-Za-z]:", mname) or ".." in PurePosixPath(mname).parts:
-                        raise GuardrailError(
-                            f"Blocked unsafe tar member path in {rel_disp}",
-                            error_code="PROTECTED_PATH_BLOCKED",
-                        )
-                    if member.issym() or member.islnk() or member.isdev():
-                        raise GuardrailError(
-                            f"Blocked symlink/device member inside tar archive: {rel_disp}",
-                            error_code="PROTECTED_PATH_BLOCKED",
-                        )
-                    if not member.isfile():
-                        continue
-                    mparts = PurePosixPath(mname).parts
-                    if has_permanent_protected_part(mparts):
-                        raise GuardrailError(
-                            f"Blocked protected path inside tar archive: {rel_disp}",
-                            error_code="PROTECTED_PATH_BLOCKED",
-                        )
-                    if any(srx.search(PurePosixPath(mname).name) for srx in SENSITIVE_REGEXES) or any(
-                        srx.search(mname) for srx in SENSITIVE_PATH_REGEXES
-                    ):
-                        if "SENSITIVE_EMBEDDED_NAME" not in hits:
-                            hits.append("SENSITIVE_EMBEDDED_NAME")
-                    if member.size > max_single_bytes:
-                        raise GuardrailError(
-                            f"Blocked oversized tar member in {rel_disp}",
-                            error_code="SIZE_CEILING_EXCEEDED",
-                        )
-                    extracted = tf.extractfile(member)
-                    if extracted is not None:
-                        with extracted:
-                            _inspect_member_stream(
-                                extracted,
-                                mname,
-                                rel_disp,
-                                hits,
-                                depth=depth,
-                                max_single_bytes=max_single_bytes,
-                                budget=budget,
+            with _open_decompressed_stream(fh, detected_comp) as raw_stream:
+                budgeted = _BudgetedStream(raw_stream, rel_disp, budget)
+                # Sequential streaming mode ensures oversized PAX/GNU headers consume ScanBudget immediately.
+                with tarfile.open(fileobj=budgeted, mode="r|") as tf:
+                    for member in tf:
+                        check_deadline(budget.deadline)
+                        budget.consume_entry(rel_disp)
+                        mname = member.name.replace("\\", "/")
+                        if "\x00" in mname or mname.startswith("/") or re.match(r"^[A-Za-z]:", mname) or ".." in PurePosixPath(mname).parts:
+                            raise GuardrailError(
+                                f"Blocked unsafe tar member path in {rel_disp}",
+                                error_code="PROTECTED_PATH_BLOCKED",
                             )
+                        if member.issym() or member.islnk() or member.isdev():
+                            raise GuardrailError(
+                                f"Blocked symlink/device member inside tar archive: {rel_disp}",
+                                error_code="PROTECTED_PATH_BLOCKED",
+                            )
+                        if not member.isfile():
+                            continue
+                        mparts = PurePosixPath(mname).parts
+                        if has_permanent_protected_part(mparts):
+                            raise GuardrailError(
+                                f"Blocked protected path inside tar archive: {rel_disp}",
+                                error_code="PROTECTED_PATH_BLOCKED",
+                            )
+                        if any(srx.search(PurePosixPath(mname).name) for srx in SENSITIVE_REGEXES) or any(
+                            srx.search(mname) for srx in SENSITIVE_PATH_REGEXES
+                        ):
+                            if "SENSITIVE_EMBEDDED_NAME" not in hits:
+                                hits.append("SENSITIVE_EMBEDDED_NAME")
+                        if member.size > max_single_bytes:
+                            raise GuardrailError(
+                                f"Blocked oversized tar member in {rel_disp}",
+                                error_code="SIZE_CEILING_EXCEEDED",
+                            )
+                        extracted = tf.extractfile(member)
+                        if extracted is not None:
+                            with extracted:
+                                _inspect_member_stream(
+                                    extracted,
+                                    mname,
+                                    rel_disp,
+                                    hits,
+                                    depth=depth,
+                                    max_single_bytes=max_single_bytes,
+                                    budget=budget,
+                                    charge_budget=False,
+                                )
         except (tarfile.TarError, gzip.BadGzipFile, lzma.LZMAError, zlib.error, EOFError, OSError) as exc:
             raise GuardrailError(
                 f"Blocked invalid/corrupt tar archive: {rel_disp}",
                 error_code="CORRUPT_ZIP",
             ) from exc
     else:
+        comp_kind = detected_comp or "gz"
+        suffix_map = {"gz": ".gz", "bz2": ".bz2", "xz": ".xz"}
+        label_map = {"gz": "gzip", "bz2": "bzip2", "xz": "xz"}
+        suf = suffix_map.get(comp_kind, ".gz")
+        inner_name = rel_disp[: -len(suf)] if rel_disp.lower().endswith(suf) else rel_disp
         try:
-            fh.seek(0)
-            with gzip.GzipFile(fileobj=fh, mode="rb") as gz:
+            with _open_decompressed_stream(fh, comp_kind) as comp_stream:
                 budget.consume_entry(rel_disp)
-                inner_name = rel_disp[:-3] if rel_disp.lower().endswith(".gz") else rel_disp
                 _inspect_member_stream(
-                    gz,
+                    comp_stream,
                     inner_name,
                     rel_disp,
                     hits,
@@ -969,9 +1080,9 @@ def _scan_tar_or_gzip_fileobj(
                     max_single_bytes=max_single_bytes,
                     budget=budget,
                 )
-        except (gzip.BadGzipFile, zlib.error, EOFError, OSError) as exc:
+        except (gzip.BadGzipFile, lzma.LZMAError, zlib.error, EOFError, OSError) as exc:
             raise GuardrailError(
-                f"Blocked invalid/corrupt gzip archive: {rel_disp}",
+                f"Blocked invalid/corrupt {label_map.get(comp_kind, 'compressed')} archive: {rel_disp}",
                 error_code="CORRUPT_ZIP",
             ) from exc
     return hits

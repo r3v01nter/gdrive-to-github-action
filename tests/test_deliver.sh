@@ -2067,4 +2067,79 @@ grep -q -- "--exclude=/.gdrive-sync-ignore" "${RSYNC_LOG}"
 git --git-dir="${CASE_HOOK}/remote.git" show main:inbox/gdrive/hook_safe.md | grep -qx 'hook safe'
 echo "[PASS] task34-git-hook-isolation-and-drive-cred-unset"
 
+# --- 25. Task #40: Fork PR hijack prevention (isCrossRepository == false filter) ---
+CASE_FORK="$(setup_repo fork_pr)"
+FORK_BIN="${CASE_FORK}/bin"
+FORK_LOG="${CASE_FORK}/gh.log"
+mkdir -p "${FORK_BIN}"
+: > "${FORK_LOG}"
+
+cat > "${FORK_BIN}/gh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$*" >> "${FORK_LOG}"
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "list" ]; then
+  if ! printf '%s' "\$*" | grep -Fq -- '--limit 100 --json url,isCrossRepository'; then
+    echo "missing fork-safe gh pr list flags: \$*" >&2
+    exit 91
+  fi
+  if ! printf '%s' "\$*" | grep -Fq 'select(.isCrossRepository == false)'; then
+    echo "missing isCrossRepository == false filter: \$*" >&2
+    exit 92
+  fi
+  python3 - "\${FAKE_PR_LIST_JSON:-[]}" << 'PYPR'
+import json, sys
+items = json.loads(sys.argv[1])
+own = [x["url"] for x in items if x.get("isCrossRepository") is False]
+print(own[0] if own else "")
+PYPR
+  exit 0
+fi
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "create" ]; then
+  echo "https://github.com/example/repo/pull/500"
+  exit 0
+fi
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "edit" ]; then
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "${FORK_BIN}/gh"
+
+# 25a. External fork PR only -> must NOT call gh pr edit, must create own-repo PR
+OUT_FORK1="${CASE_FORK}/out_fork1.txt"
+: > "${OUT_FORK1}"
+(
+  cd "${CASE_FORK}/work"
+  env PATH="${FORK_BIN}:${PATH}" GH_TOKEN="stub-token-for-test" \
+    FAKE_PR_LIST_JSON='[{"url":"https://github.com/attacker/fork/pull/501","isCrossRepository":true}]' \
+    PR_HEAD="sync/gdrive" PR_BASE="main" PR_COMMIT="abc1234" CLEAN_SUBDIR="inbox/gdrive" \
+    GITHUB_OUTPUT="${OUT_FORK1}" bash "${DELIVER_SH}" --open-pr >/dev/null
+)
+if grep -q '^pr edit ' "${FORK_LOG}"; then
+  echo "::error::[FAIL] open_pr edited an external fork PR: $(cat "${FORK_LOG}")"
+  exit 1
+fi
+grep -q '^pr create ' "${FORK_LOG}"
+[ "$(get_out "${OUT_FORK1}" pr_url)" = "https://github.com/example/repo/pull/500" ]
+
+# 25b. Fork PR listed first + own-repo PR second -> updates ONLY own-repo PR
+: > "${FORK_LOG}"
+OUT_FORK2="${CASE_FORK}/out_fork2.txt"
+: > "${OUT_FORK2}"
+(
+  cd "${CASE_FORK}/work"
+  env PATH="${FORK_BIN}:${PATH}" GH_TOKEN="stub-token-for-test" \
+    FAKE_PR_LIST_JSON='[{"url":"https://github.com/attacker/fork/pull/501","isCrossRepository":true},{"url":"https://github.com/example/repo/pull/502","isCrossRepository":false}]' \
+    PR_HEAD="sync/gdrive" PR_BASE="main" PR_COMMIT="def5678" CLEAN_SUBDIR="inbox/gdrive" \
+    GITHUB_OUTPUT="${OUT_FORK2}" bash "${DELIVER_SH}" --open-pr >/dev/null
+)
+if grep -q 'attacker/fork/pull/501' "${FORK_LOG}"; then
+  echo "::error::[FAIL] open_pr touched external fork PR: $(cat "${FORK_LOG}")"
+  exit 1
+fi
+grep -q '^pr edit https://github.com/example/repo/pull/502' "${FORK_LOG}"
+[ "$(get_out "${OUT_FORK2}" pr_url)" = "https://github.com/example/repo/pull/502" ]
+echo "[PASS] task40-fork-pr-hijack-prevented"
+
 echo "All deliver.sh end-to-end tests passed."

@@ -810,6 +810,39 @@ class SecretsTestSuite(GuardrailsTestBase):
                 guardrails.run_guardrails(raw, td_p / "stage_lnk", target, repo_root=repo)
             self.assertEqual(ctx_lnk.exception.error_code, "PROTECTED_PATH_BLOCKED")
 
+    def test_template_wrapped_placeholders_vs_angle_bracket_real_secrets(self):
+        # Real secrets containing '<', '>', or mid-value '${' MUST still be blocked.
+        real_cases = (
+            "password=" + "Tr0ub4dor<" + "X9!mK2qZ8w",
+            "api_key=" + "K9mQ7>" + "zR2pL8xW4vN3",
+            "password=" + "X9kLm2Qp7Zx4Wv8T${EF}" + "Gh3",
+            "https://admin:" + "K9mQ7>zR2pL8xW4v" + "@db.internal/service",
+            "https://admin:" + "K9mQ7<zR2pL8xW4v" + "@db.internal/service",
+            "https://admin:" + "Ab9Cd2${EF}Gh3Jk" + "@db.internal/service",
+        )
+        for line in real_cases:
+            with self.subTest(real=line[:24]):
+                hits: list[str] = []
+                guardrails.scan_text_for_hits(line, hits)
+                self.assertTrue(hits, f"expected secret hit for {line!r}")
+
+        # Whole-value wrapped templates MUST continue to pass cleanly.
+        safe_cases = (
+            "password=<your_strong_password_here>",
+            "api_key=<PAT>",
+            "password=${DB_PASSWORD}",
+            "secret_key={{MY_CREDENTIAL}}",
+            "token=$(get_secret_token)",
+            "https://user:<password>@api.example.com/v1",
+            "https://user:${API_TOKEN}@api.example.com/v1",
+            "https://{{USER}}:{{PASSWORD_LONG}}@api.example.com/v1",
+        )
+        for line in safe_cases:
+            with self.subTest(safe=line[:28]):
+                hits = []
+                guardrails.scan_text_for_hits(line, hits)
+                self.assertEqual(hits, [], f"unexpected false positive for {line!r}: {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
