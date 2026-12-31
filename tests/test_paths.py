@@ -366,6 +366,26 @@ class PathsTestSuite(GuardrailsTestBase):
             self._run_case(setup_zip)
         self.assertEqual(ctx2.exception.error_code, "PROTECTED_PATH_BLOCKED")
 
+    def test_windows_backslash_filenames_blocked(self):
+        self.assertIsNotNone(guardrails.find_windows_unsafe_reason(["a\\b.md"]))
+        self.assertIsNotNone(guardrails.find_windows_unsafe_reason(["notes\\..\\AGENTS.md"]))
+
+        def setup_zip_bs(raw: pathlib.Path, target: pathlib.Path) -> None:
+            with zipfile.ZipFile(raw / "bs.zip", "w") as zf:
+                zf.writestr("notes\\..\\AGENTS.md", "# injected")
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_z:
+            self._run_case(setup_zip_bs)
+        self.assertEqual(ctx_z.exception.error_code, "PROTECTED_PATH_BLOCKED")
+
+        if os.name != "nt":
+            def setup_loose_bs(raw: pathlib.Path, target: pathlib.Path) -> None:
+                (raw / "a\\b.md").write_text("backslash name\n", encoding="utf-8")
+
+            with self.assertRaises(guardrails.GuardrailError) as ctx_l:
+                self._run_case(setup_loose_bs)
+            self.assertEqual(ctx_l.exception.error_code, "WINDOWS_UNSAFE_FILENAME")
+
 
 if __name__ == "__main__":
     unittest.main()

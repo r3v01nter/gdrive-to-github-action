@@ -811,20 +811,31 @@ class SecretsTestSuite(GuardrailsTestBase):
             self.assertEqual(ctx_lnk.exception.error_code, "PROTECTED_PATH_BLOCKED")
 
     def test_template_wrapped_placeholders_vs_angle_bracket_real_secrets(self):
-        # Real secrets containing '<', '>', or mid-value '${' MUST still be blocked.
+        from guardrails_lib.secrets import is_placeholder_value
+
+        # Real secrets containing '<', '>', mid-value '${', or wrapped high-entropy values MUST be blocked.
         real_cases = (
             "password=" + "Tr0ub4dor<" + "X9!mK2qZ8w",
             "api_key=" + "K9mQ7>" + "zR2pL8xW4vN3",
             "password=" + "X9kLm2Qp7Zx4Wv8T${EF}" + "Gh3",
+            "password=<" + "A9kLm2Qp7Zx4Wv8Tn3" + ">",
+            "api_key=${" + "Tr0ub4dorX9mK2qZ8w" + "}",
             "https://admin:" + "K9mQ7>zR2pL8xW4v" + "@db.internal/service",
             "https://admin:" + "K9mQ7<zR2pL8xW4v" + "@db.internal/service",
             "https://admin:" + "Ab9Cd2${EF}Gh3Jk" + "@db.internal/service",
+            "https://admin:<" + "K9mQ7zR2pL8xW4v" + ">@db.internal/v1",
         )
         for line in real_cases:
             with self.subTest(real=line[:24]):
                 hits: list[str] = []
                 guardrails.scan_text_for_hits(line, hits)
                 self.assertTrue(hits, f"expected secret hit for {line!r}")
+
+        # Direct placeholder helper rejects wrapped mixed-case high-entropy strings
+        self.assertFalse(is_placeholder_value("<A9kLm2Qp7Zx4Wv8Tn3>"))
+        self.assertFalse(is_placeholder_value("${Tr0ub4dorX9mK2qZ8w}"))
+        self.assertFalse(is_placeholder_value("<K9mQ7zR2pL8xW4v>"))
+        self.assertFalse(is_placeholder_value("<kqzjmwvpxlrtbnys>"))
 
         # Whole-value wrapped templates MUST continue to pass cleanly.
         safe_cases = (
@@ -842,6 +853,29 @@ class SecretsTestSuite(GuardrailsTestBase):
                 hits = []
                 guardrails.scan_text_for_hits(line, hits)
                 self.assertEqual(hits, [], f"unexpected false positive for {line!r}: {hits}")
+
+    def test_ignore_glob_doublestar_folding_and_limit(self):
+        from guardrails_lib.paths import load_ignore_rules
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+            # Consecutive '**/**' collapses safely to a single '**'
+            (repo / ".gdrive-sync-ignore").write_text(
+                "secret:GENERIC_SECRET_ASSIGNMENT:docs/**/**/**/**/**/fixtures/*.md\n",
+                encoding="utf-8",
+            )
+            rules = load_ignore_rules(repo)
+            self.assertEqual(len(rules), 1)
+            self.assertTrue(rules[0][1].fullmatch("docs/a/b/fixtures/sample.md"))
+
+            # >4 non-adjacent '**' segments fail closed with INVALID_INPUT
+            (repo / ".gdrive-sync-ignore").write_text(
+                "secret:GENERIC_SECRET_ASSIGNMENT:**/a/**/b/**/c/**/d/**/e.md\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(guardrails.GuardrailError) as ctx:
+                load_ignore_rules(repo)
+            self.assertEqual(ctx.exception.error_code, "INVALID_INPUT")
 
 
 if __name__ == "__main__":

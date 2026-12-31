@@ -793,6 +793,285 @@ class ArchivesContainersTestSuite(GuardrailsTestBase):
         self.assertEqual(ctx.exception.error_code, "SIZE_CEILING_EXCEEDED")
         self.assertLess(elapsed, 2.0)
 
+    def test_tar_pax_record_amplification_metadata_secret_and_dirtype_payload(self):
+        def _build_pax_record(key: str, val: bytes) -> bytes:
+            body = key.encode("utf-8") + b"=" + val + b"\n"
+            rec_len = len(body) + len(str(len(body))) + 1
+            while True:
+                cand = f"{rec_len} ".encode("ascii") + body
+                if len(cand) == rec_len:
+                    return cand
+                rec_len = len(cand)
+
+        def _make_raw_tar_gz(headers: list[tuple[tarfile.TarInfo, bytes]]) -> bytes:
+            bio = io.BytesIO()
+            with tarfile.open(fileobj=bio, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+                for info, payload in headers:
+                    buf = info.tobuf(format=tarfile.USTAR_FORMAT)
+                    tf.fileobj.write(buf)
+                    if payload:
+                        tf.fileobj.write(payload)
+                        pad = (-len(payload)) % 512
+                        if pad:
+                            tf.fileobj.write(b"\x00" * pad)
+                tf.fileobj.write(b"\x00" * 1024)
+            return gzip.compress(bio.getvalue(), compresslevel=9)
+
+        # 1a. 1 MiB repeated '5 a=\n' PAX header -> SIZE_CEILING_EXCEEDED in < 1.0s
+        rep_1m = b"5 a=\n" * ((1024 * 1024) // 5)
+        pax_1m = tarfile.TarInfo("pax_global_header")
+        pax_1m.type = tarfile.XGLTYPE
+        pax_1m.size = len(rep_1m)
+        ok_f = tarfile.TarInfo("ok.txt")
+        ok_f.size = 4
+        tgz_1m = _make_raw_tar_gz([(pax_1m, rep_1m), (ok_f, b"safe")])
+
+        def setup_1m(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "pax_rep_1m.tar.gz").write_bytes(tgz_1m)
+
+        t0 = time.monotonic()
+        with self.assertRaises(guardrails.GuardrailError) as ctx_1m:
+            self._run_case(setup_1m)
+        self.assertEqual(ctx_1m.exception.error_code, "SIZE_CEILING_EXCEEDED")
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+        # 1b. Under single-header byte cap (200 KiB) but > MAX_TAR_PAX_RECORDS (1024) -> SIZE_CEILING_EXCEEDED
+        rep_rec = b"5 a=\n" * 1100
+        pax_rec = tarfile.TarInfo("pax_header")
+        pax_rec.type = tarfile.XHDTYPE
+        pax_rec.size = len(rep_rec)
+        tgz_rec = _make_raw_tar_gz([(pax_rec, rep_rec), (ok_f, b"safe")])
+
+        def setup_rec(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "pax_many_rec.tar.gz").write_bytes(tgz_rec)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_rec:
+            self._run_case(setup_rec)
+        self.assertEqual(ctx_rec.exception.error_code, "SIZE_CEILING_EXCEEDED")
+
+        # 2. Clean regular file + secret in PAX comment header -> SECRET_DETECTED (no echo)
+        sec_pax = _build_pax_record("comment", ("tok=" + FAKE_GH).encode("utf-8"))
+        pax_sec_info = tarfile.TarInfo("PaxHeaders.0/ok.txt")
+        pax_sec_info.type = tarfile.XHDTYPE
+        pax_sec_info.size = len(sec_pax)
+        tgz_sec = _make_raw_tar_gz([(pax_sec_info, sec_pax), (ok_f, b"safe")])
+
+        def setup_pax_sec(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "pax_secret.tar.gz").write_bytes(tgz_sec)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_ps:
+            self._run_case(setup_pax_sec)
+        self.assertEqual(ctx_ps.exception.error_code, "SECRET_DETECTED")
+        self.assertNotIn(FAKE_GH, str(ctx_ps.exception))
+
+        # 3. DIRTYPE directory entry carrying a 33-byte payload -> CORRUPT_ZIP
+        dir_payload = b"D" * 33
+        dir_info = tarfile.TarInfo("fake_dir/")
+        dir_info.type = tarfile.DIRTYPE
+        dir_info.size = len(dir_payload)
+        tgz_dir = _make_raw_tar_gz([(dir_info, dir_payload)])
+
+        def setup_dir_data(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "dir_payload.tar.gz").write_bytes(tgz_dir)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_dir:
+            self._run_case(setup_dir_data)
+        self.assertEqual(ctx_dir.exception.error_code, "CORRUPT_ZIP")
+
+        # 4. Normal small PAX header (Chinese long path + mtime) clean .tar.gz -> passes cleanly
+        long_zh_name = "文档/" + ("中文长文件名测试_" * 10) + "笔记.md"
+        clean_bio = io.BytesIO()
+        with tarfile.open(fileobj=clean_bio, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+            data = b"# clean chinese pax\n"
+            ti = tarfile.TarInfo(name=long_zh_name)
+            ti.size = len(data)
+            ti.mtime = 1700000000
+            tf.addfile(ti, io.BytesIO(data))
+
+        def setup_clean_pax(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "clean_pax.tar.gz").write_bytes(clean_bio.getvalue())
+
+        self.assertEqual(self._run_case(setup_clean_pax).staged_count, 1)
+
+    def test_rfc1952_gzip_fextra_fname_fcomment_fhcrc_detection(self):
+        def _build_rfc1952_gz(
+            payload: bytes,
+            *,
+            fextra: bytes | None = None,
+            fname: bytes | None = None,
+            fcomment: bytes | None = None,
+            fhcrc: bool = False,
+        ) -> bytes:
+            flg = 0
+            opt = bytearray()
+            if fextra is not None:
+                flg |= 0x04
+                opt += struct.pack("<H", len(fextra)) + fextra
+            if fname is not None:
+                flg |= 0x08
+                opt += fname + b"\x00"
+            if fcomment is not None:
+                flg |= 0x10
+                opt += fcomment + b"\x00"
+            if fhcrc:
+                flg |= 0x02
+            hdr = bytearray(struct.pack("<BBBBIbb", 0x1F, 0x8B, 8, flg, 0, 0, 3)) + opt
+            if fhcrc:
+                hdr += struct.pack("<H", zlib.crc32(hdr) & 0xFFFF)
+            comp = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=-zlib.MAX_WBITS)
+            body = comp.compress(payload) + comp.flush()
+            trailer = struct.pack("<II", zlib.crc32(payload) & 0xFFFFFFFF, len(payload) & 0xFFFFFFFF)
+            return bytes(hdr) + body + trailer
+
+        secret_bytes = ("tok=" + FAKE_GH).encode("utf-8")
+        fextra_gz = _build_rfc1952_gz(secret_bytes, fextra=b"A" * 9000)
+
+        # case.dat, case.md -> SECRET_DETECTED (no echo)
+        for fn in ("case.dat", "case.md"):
+            with self.subTest(fextra_file=fn):
+                def setup_fx(raw: pathlib.Path, target: pathlib.Path, name: str = fn) -> None:
+                    (raw / name).write_bytes(fextra_gz)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_fx)
+                self.assertEqual(ctx.exception.error_code, "SECRET_DETECTED")
+                self.assertNotIn(FAKE_GH, str(ctx.exception))
+
+        # Embedded inside .docx and .zip -> SECRET_DETECTED (no echo)
+        for outer_ext, member in ((".docx", "word/blob.dat"), (".zip", "blob.dat")):
+            with self.subTest(fextra_nested=outer_ext):
+                def setup_nest(raw: pathlib.Path, target: pathlib.Path, oe: str = outer_ext, m: str = member) -> None:
+                    with zipfile.ZipFile(raw / f"wrap{oe}", "w") as zf:
+                        zf.writestr(m, fextra_gz)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx_n:
+                    self._run_case(setup_nest)
+                self.assertEqual(ctx_n.exception.error_code, "SECRET_DETECTED")
+                self.assertNotIn(FAKE_GH, str(ctx_n.exception))
+
+        # ASCII FNAME, FCOMMENT, FHCRC renamed .dat carrying secret -> SECRET_DETECTED
+        for label, blob in (
+            ("fname", _build_rfc1952_gz(secret_bytes, fname=b"A" * 100)),
+            ("fcomment", _build_rfc1952_gz(secret_bytes, fcomment=b"benign ascii comment " * 10)),
+            ("fhcrc", _build_rfc1952_gz(secret_bytes, fhcrc=True, fextra=b"B" * 20)),
+        ):
+            with self.subTest(gz_opt=label):
+                def setup_opt(raw: pathlib.Path, target: pathlib.Path, d: bytes = blob) -> None:
+                    (raw / "case.dat").write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx_o:
+                    self._run_case(setup_opt)
+                self.assertEqual(ctx_o.exception.error_code, "SECRET_DETECTED")
+                self.assertNotIn(FAKE_GH, str(ctx_o.exception))
+
+        # Same FEXTRA 9000 structure with clean payload -> passes cleanly
+        clean_fextra_gz = _build_rfc1952_gz(b"completely harmless text\n", fextra=b"A" * 9000)
+
+        def setup_clean_fx(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "clean.dat").write_bytes(clean_fextra_gz)
+
+        self.assertEqual(self._run_case(setup_clean_fx).staged_count, 1)
+
+    def test_office_zip_dir_entries_and_corrupt_lzma_member(self):
+        def _build_zip(entries: list[tuple[str, int, int, bytes]]) -> bytes:
+            local_buf = bytearray()
+            cd_buf = bytearray()
+            for name, flags, method, payload in entries:
+                fn = name.encode("utf-8")
+                crc = zlib.crc32(payload) & 0xFFFFFFFF
+                rel_off = len(local_buf)
+                local_buf += struct.pack(
+                    "<IHHHHHIIIHH",
+                    0x04034B50, 63 if method == 14 else 20, flags, method, 0, 0,
+                    crc, len(payload), len(payload), len(fn), 0,
+                ) + fn + payload
+                cd_buf += struct.pack(
+                    "<IHHHHHHIIIHHHHHII",
+                    0x02014B50, 63 if method == 14 else 20, 63 if method == 14 else 20,
+                    flags, method, 0, 0, crc, len(payload), len(payload),
+                    len(fn), 0, 0, 0, 0, 0, rel_off,
+                ) + fn
+            cd_start = len(local_buf)
+            cd_bytes = bytes(cd_buf)
+            eocd = struct.pack(
+                "<IHHHHIIH",
+                0x06054B50, 0, 0, len(entries), len(entries), len(cd_bytes), cd_start, 0,
+            )
+            return bytes(local_buf) + cd_bytes + eocd
+
+        secret_bytes = ("tok=" + FAKE_GH).encode("utf-8")
+
+        # enc_dir.docx (dir entry with flag_bits |= 0x1 and secret data) -> ENCRYPTED_ZIP
+        enc_dir_docx = _build_zip([("a/", 0x800 | 0x1, 0, secret_bytes)])
+
+        def setup_enc_dir(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "enc_dir.docx").write_bytes(enc_dir_docx)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_ed:
+            self._run_case(setup_enc_dir)
+        self.assertEqual(ctx_ed.exception.error_code, "ENCRYPTED_ZIP")
+
+        # plain_dir_payload.docx (dir entry without encryption but file_size > 0) -> CORRUPT_ZIP
+        plain_dir_docx = _build_zip([("a/", 0x800, 0, secret_bytes)])
+
+        def setup_plain_dir(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "plain_dir_payload.docx").write_bytes(plain_dir_docx)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_pd:
+            self._run_case(setup_plain_dir)
+        self.assertEqual(ctx_pd.exception.error_code, "CORRUPT_ZIP")
+
+        # Corrupt LZMA (method 14) .docx -> CORRUPT_ZIP (no uncaught lzma.LZMAError)
+        corrupt_lzma_payload = b"\x09\x14\x05\x00\x5d\x00\x00\x80\x00" + b"\xff" * 16
+        corrupt_lzma_docx = _build_zip([("word/document.xml", 0x800, 14, corrupt_lzma_payload)])
+
+        def setup_lzma_docx(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "corrupt_lzma.docx").write_bytes(corrupt_lzma_docx)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_lz:
+            self._run_case(setup_lzma_docx)
+        self.assertEqual(ctx_lz.exception.error_code, "CORRUPT_ZIP")
+
+    def test_xz_memlimit_bomb_and_concatenated_streams(self):
+        # Craft a tiny valid XZ stream header + LZMA2 block header claiming a 4095 MiB dictionary.
+        stream_flags = b"\x00\x01"
+        hdr = b"\xfd7zXZ\x00" + stream_flags + struct.pack("<I", zlib.crc32(stream_flags) & 0xFFFFFFFF)
+        # LZMA2 filter ID = 0x21, props len = 1, props byte = 39 (dict = 3 << 30? Wait: 40 -> 0xFFFFFFFF = 4095 MiB)
+        # Block header size byte = 1 => header total size = (1 + 1) * 4 = 8 bytes.
+        # Byte 0: size=1; Byte 1: flags=0x00 (1 filter, no comp/uncomp size); Byte 2: ID=0x21; Byte 3: prop_len=1;
+        # Byte 4: prop=40 (4095 MiB dict); Bytes 5..7 wait -> total 8 bytes incl 4B CRC => 4 bytes body!
+        # Use block header size byte = 2 => total 12 bytes (8 bytes body + 4 bytes CRC32).
+        blk_body = bytes([0x02, 0x00, 0x21, 0x01, 40, 0x00, 0x00, 0x00])
+        blk_hdr = blk_body + struct.pack("<I", zlib.crc32(blk_body) & 0xFFFFFFFF)
+        # Append minimal bytes so decoder parses block header and checks memlimit immediately.
+        xz_4g_bomb = hdr + blk_hdr + b"\x00" * 32
+
+        def setup_xz_bomb(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "dict4g.xz").write_bytes(xz_4g_bomb)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_bomb:
+            self._run_case(setup_xz_bomb)
+        self.assertEqual(ctx_bomb.exception.error_code, "SIZE_CEILING_EXCEEDED")
+
+        # Concatenated clean multi-stream .xz passes cleanly
+        concat_clean = lzma.compress(b"first stream\n") + lzma.compress(b"second stream\n")
+
+        def setup_concat_clean(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "concat_ok.xz").write_bytes(concat_clean)
+
+        self.assertEqual(self._run_case(setup_concat_clean).staged_count, 1)
+
+        # Concatenated .xz with secret ONLY in second stream -> SECRET_DETECTED (no echo)
+        concat_sec = lzma.compress(b"first clean\n") + lzma.compress(f"tok={FAKE_GH}\n".encode())
+
+        def setup_concat_sec(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "concat_sec.xz").write_bytes(concat_sec)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_cs:
+            self._run_case(setup_concat_sec)
+        self.assertEqual(ctx_cs.exception.error_code, "SECRET_DETECTED")
+        self.assertNotIn(FAKE_GH, str(ctx_cs.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -706,6 +706,60 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             self._run_case(setup_spoof_fn)
         self.assertEqual(ctx8b.exception.error_code, "CORRUPT_ZIP")
 
+    def test_zip_dir_entry_payload_encrypted_and_corrupt_lzma(self):
+        def _build_zip(entries: list[tuple[str, int, int, bytes]]) -> bytes:
+            local_buf = bytearray()
+            cd_buf = bytearray()
+            for name, flags, method, payload in entries:
+                fn = name.encode("utf-8")
+                crc = zlib.crc32(payload) & 0xFFFFFFFF
+                ver = 63 if method == 14 else 20
+                rel_off = len(local_buf)
+                local_buf += struct.pack(
+                    "<IHHHHHIIIHH",
+                    0x04034B50, ver, flags, method, 0, 0, crc, len(payload), len(payload), len(fn), 0,
+                ) + fn + payload
+                cd_buf += struct.pack(
+                    "<IHHHHHHIIIHHHHHII",
+                    0x02014B50, ver, ver, flags, method, 0, 0, crc, len(payload), len(payload),
+                    len(fn), 0, 0, 0, 0, 0, rel_off,
+                ) + fn
+            cd_start = len(local_buf)
+            cd_bytes = bytes(cd_buf)
+            eocd = struct.pack(
+                "<IHHHHIIH",
+                0x06054B50, 0, 0, len(entries), len(entries), len(cd_bytes), cd_start, 0,
+            )
+            return bytes(local_buf) + cd_bytes + eocd
+
+        secret_bytes = ("tok=" + FAKE_GH).encode("utf-8")
+
+        # plain_dir_payload.zip -> CORRUPT_ZIP
+        def setup_plain_dir(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "plain_dir_payload.zip").write_bytes(_build_zip([("a/", 0x800, 0, secret_bytes)]))
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_pd:
+            self._run_case(setup_plain_dir)
+        self.assertEqual(ctx_pd.exception.error_code, "CORRUPT_ZIP")
+
+        # enc_dir.zip -> ENCRYPTED_ZIP
+        def setup_enc_dir(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "enc_dir.zip").write_bytes(_build_zip([("a/", 0x800 | 0x1, 0, secret_bytes)]))
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_ed:
+            self._run_case(setup_enc_dir)
+        self.assertEqual(ctx_ed.exception.error_code, "ENCRYPTED_ZIP")
+
+        # Corrupt LZMA (method 14) .zip -> CORRUPT_ZIP (no uncaught lzma.LZMAError)
+        corrupt_lzma = b"\x09\x14\x05\x00\x5d\x00\x00\x80\x00" + b"\xff" * 16
+
+        def setup_lzma_zip(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "corrupt_lzma.zip").write_bytes(_build_zip([("note.txt", 0x800, 14, corrupt_lzma)]))
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_lz:
+            self._run_case(setup_lzma_zip)
+        self.assertEqual(ctx_lz.exception.error_code, "CORRUPT_ZIP")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import os
 import re
 import unicodedata
 import zipfile
 from pathlib import Path
+from typing import IO
 
 from .constants import (
     BINARY_MAGICS,
     BZIP2_BLOCK_MAGIC,
     BZIP2_MAGIC_PREFIX,
     JSON_UNICODE_ESCAPE_RE,
+    MAX_GZIP_HEADER_BYTES,
     STREAM_CHUNK,
     XZ_MAGIC,
     ZERO_WIDTH_BYTES_RE,
@@ -22,6 +25,7 @@ from .constants import (
     ZSTD_SUFFIXES,
     ZW_UTF8_GUARDS,
     ZW_UTF16_GUARDS,
+    GuardrailError,
 )
 
 
@@ -111,6 +115,100 @@ def is_gzip_archive(head: bytes) -> bool:
         and (head[3] & 0xE0) == 0
         and has_real_binary_evidence(head[10:])
     )
+
+def has_valid_gzip_header_stream(
+    fh: IO[bytes],
+    *,
+    max_header_bytes: int = MAX_GZIP_HEADER_BYTES,
+    max_bytes: int | None = None,
+) -> bool:
+    """Validate an RFC 1952 gzip header from the current stream position without binary heuristics.
+
+    Restores the original stream position before returning. Raises ``SIZE_CEILING_EXCEEDED``
+    if optional header fields exceed ``max_header_bytes``.
+    """
+    start_pos = fh.tell()
+    consumed = 0
+    limit = max_bytes if max_bytes is not None else None
+
+    def _read_bounded(n: int) -> bytes:
+        nonlocal consumed
+        if n <= 0:
+            return b""
+        if limit is not None and consumed + n > limit:
+            return b""
+        data = fh.read(n)
+        consumed += len(data)
+        return data
+
+    try:
+        fixed = _read_bounded(10)
+        if len(fixed) < 10:
+            return False
+        if fixed[0] != 0x1F or fixed[1] != 0x8B or fixed[2] != 8:
+            return False
+        flg = fixed[3]
+        if (flg & 0xE0) != 0:
+            return False
+
+        if flg & 0x04:  # FEXTRA
+            xlen_raw = _read_bounded(2)
+            if len(xlen_raw) < 2:
+                return False
+            xlen = int.from_bytes(xlen_raw, "little")
+            if consumed + xlen > max_header_bytes:
+                raise GuardrailError(
+                    f"Blocked oversized gzip header: FEXTRA length exceeded limit ({max_header_bytes} B).",
+                    error_code="SIZE_CEILING_EXCEEDED",
+                )
+            remaining = xlen
+            while remaining > 0:
+                piece = _read_bounded(min(4096, remaining))
+                if not piece:
+                    return False
+                remaining -= len(piece)
+
+        for flag_bit in (0x08, 0x10):  # FNAME, FCOMMENT
+            if not (flg & flag_bit):
+                continue
+            found_nul = False
+            while not found_nul:
+                if consumed >= max_header_bytes:
+                    raise GuardrailError(
+                        f"Blocked oversized gzip header: metadata field exceeded limit ({max_header_bytes} B).",
+                        error_code="SIZE_CEILING_EXCEEDED",
+                    )
+                step = min(4096, max_header_bytes - consumed)
+                if limit is not None:
+                    step = min(step, limit - consumed)
+                if step <= 0:
+                    return False
+                cur_pos = fh.tell()
+                chunk = fh.read(step)
+                if not chunk:
+                    return False
+                nul_idx = chunk.find(b"\x00")
+                if nul_idx != -1:
+                    advance = nul_idx + 1
+                    consumed += advance
+                    fh.seek(cur_pos + advance, os.SEEK_SET)
+                    found_nul = True
+                else:
+                    consumed += len(chunk)
+
+        if flg & 0x02:  # FHCRC
+            if consumed + 2 > max_header_bytes:
+                raise GuardrailError(
+                    f"Blocked oversized gzip header: exceeded limit ({max_header_bytes} B).",
+                    error_code="SIZE_CEILING_EXCEEDED",
+                )
+            if len(_read_bounded(2)) < 2:
+                return False
+
+        # Must have room left for the 8-byte RFC 1952 trailer (CRC32 + ISIZE).
+        return len(_read_bounded(8)) == 8
+    finally:
+        fh.seek(start_pos, os.SEEK_SET)
 
 def is_bzip2_archive(head: bytes) -> bool:
     return (

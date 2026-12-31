@@ -120,6 +120,9 @@ cat > "${rclone_dir}/rclone" <<'FAKE_RCLONE'
 set -euo pipefail
 sub="${1:-}"
 if [ "${sub}" = "version" ]; then
+  if [ -n "${FAKE_RCLONE_ARGV0_DUMP:-}" ]; then
+    printf '%s\n' "$0" >> "${FAKE_RCLONE_ARGV0_DUMP}"
+  fi
   echo "rclone v1.76.1-stub"
   exit 0
 fi
@@ -622,9 +625,25 @@ CACHED_BIN="${TOOL_CACHE}/rclone/v1.76.1/linux-amd64/rclone"
 [ -s "${CURL_LOG_MISS}" ]
 assert_creds_cleaned "cache_miss"
 
-OUT_CACHE_HIT="$(run_pull "cache_hit" RUNNER_TOOL_CACHE="${TOOL_CACHE}" FAKE_CURL_LOG="${CURL_LOG_HIT}" 2>&1)"
-printf '%s' "${OUT_CACHE_HIT}" | grep -q 'Reusing cached rclone binary'
+ARGV0_HIT="${TMP_ROOT}/cache_hit_argv0.log"
+: > "${ARGV0_HIT}"
+OUT_CACHE_HIT="$(run_pull "cache_hit" RUNNER_TOOL_CACHE="${TOOL_CACHE}" FAKE_CURL_LOG="${CURL_LOG_HIT}" FAKE_RCLONE_ARGV0_DUMP="${ARGV0_HIT}" 2>&1)"
+printf '%s' "${OUT_CACHE_HIT}" | grep -q 'Reusing cached rclone binary (private copy'
 [ ! -s "${CURL_LOG_HIT}" ]
+[ -s "${ARGV0_HIT}" ]
+while IFS= read -r exec_path; do
+  if [ "${exec_path}" = "${CACHED_BIN}" ]; then
+    echo "::error::[FAIL] cache_hit executed shared RUNNER_TOOL_CACHE binary directly (TOCTOU): ${exec_path}"
+    exit 1
+  fi
+  case "${exec_path}" in
+    "${TMP_ROOT}/cache_hit/gdrive-pull."*/rclone-bin/rclone) ;;
+    *)
+      echo "::error::[FAIL] cache_hit executed unexpected rclone path: ${exec_path}"
+      exit 1
+      ;;
+  esac
+done < "${ARGV0_HIT}"
 assert_creds_cleaned "cache_hit"
 
 cat > "${CACHED_BIN}" <<'EOF'

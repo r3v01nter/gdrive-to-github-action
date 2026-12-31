@@ -1988,6 +1988,59 @@ fi
 [ "$(get_out "${OUT_OWN3}" error_code)" = "BRANCH_SAFETY_ERROR" ]
 [ "$(git --git-dir="${CASE_OWN}/remote.git" rev-parse sync/gdrive)" = "${SPOOF_SHA}" ]
 
+# 23e. Wrong author email with right name + trailer -> BRANCH_SAFETY_ERROR
+git -C "${CASE_OWN}/work" checkout -q main
+git -C "${OWN_CLONE}" config user.name "github-actions[bot]"
+git -C "${OWN_CLONE}" config user.email "evil@example.com"
+printf 'wrong email\n' > "${OWN_CLONE}/wrong_email.md"
+git -C "${OWN_CLONE}" add wrong_email.md
+git -C "${OWN_CLONE}" commit -q -m "fake email sync" -m "GDrive-Sync: true"
+git -C "${OWN_CLONE}" push -q origin sync/gdrive
+WRONG_EMAIL_SHA="$(git --git-dir="${CASE_OWN}/remote.git" rev-parse sync/gdrive)"
+
+OUT_OWN3E="${CASE_OWN}/out_own3e.txt"
+: > "${OUT_OWN3E}"
+if ! OWN3E_LOG="$(
+  cd "${CASE_OWN}/work"
+  env STAGE_DIR="${CASE_OWN}/stage" IS_ROOT_TARGET=false CLEAN_SUBDIR="inbox/gdrive" \
+    PUSH_MODE=pr STAGED_COUNT=5 STAGED_BYTES=40 \
+    GITHUB_OUTPUT="${OUT_OWN3E}" bash "${DELIVER_SH}" 2>&1
+)"; then
+  printf '%s' "${OWN3E_LOG}" | grep -q 'not owned by this sync Action'
+else
+  echo "::error::[FAIL] PR overwrite of wrong-email commit should fail closed"
+  exit 1
+fi
+[ "$(get_out "${OUT_OWN3E}" error_code)" = "BRANCH_SAFETY_ERROR" ]
+[ "$(git --git-dir="${CASE_OWN}/remote.git" rev-parse sync/gdrive)" = "${WRONG_EMAIL_SHA}" ]
+
+# 23f. Right author name/email + trailer but wrong committer -> BRANCH_SAFETY_ERROR
+git -C "${CASE_OWN}/work" checkout -q main
+git -C "${OWN_CLONE}" config user.name "github-actions[bot]"
+git -C "${OWN_CLONE}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+printf 'wrong committer\n' > "${OWN_CLONE}/wrong_committer.md"
+git -C "${OWN_CLONE}" add wrong_committer.md
+GIT_COMMITTER_NAME="other-bot" GIT_COMMITTER_EMAIL="other@example.com" \
+  git -C "${OWN_CLONE}" commit -q -m "wrong committer sync" -m "GDrive-Sync: true"
+git -C "${OWN_CLONE}" push -q origin sync/gdrive
+WRONG_COMM_SHA="$(git --git-dir="${CASE_OWN}/remote.git" rev-parse sync/gdrive)"
+
+OUT_OWN3F="${CASE_OWN}/out_own3f.txt"
+: > "${OUT_OWN3F}"
+if ! OWN3F_LOG="$(
+  cd "${CASE_OWN}/work"
+  env STAGE_DIR="${CASE_OWN}/stage" IS_ROOT_TARGET=false CLEAN_SUBDIR="inbox/gdrive" \
+    PUSH_MODE=pr STAGED_COUNT=5 STAGED_BYTES=40 \
+    GITHUB_OUTPUT="${OUT_OWN3F}" bash "${DELIVER_SH}" 2>&1
+)"; then
+  printf '%s' "${OWN3F_LOG}" | grep -q 'not owned by this sync Action'
+else
+  echo "::error::[FAIL] PR overwrite of wrong-committer commit should fail closed"
+  exit 1
+fi
+[ "$(get_out "${OUT_OWN3F}" error_code)" = "BRANCH_SAFETY_ERROR" ]
+[ "$(git --git-dir="${CASE_OWN}/remote.git" rev-parse sync/gdrive)" = "${WRONG_COMM_SHA}" ]
+
 # 23d. Valid prior sync commit (github-actions[bot] + GDrive-Sync: true) -> updates cleanly
 git -C "${CASE_OWN}/work" checkout -q main
 git -C "${OWN_CLONE}" config user.name "github-actions[bot]"
@@ -2078,8 +2131,18 @@ cat > "${FORK_BIN}/gh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "\$*" >> "${FORK_LOG}"
+if [ "\${1:-}" = "api" ] && [ "\${2:-}" = "--paginate" ]; then
+  if ! printf '%s' "\$*" | grep -Fq 'repos/example/repo/pulls?state=open&base=main&head=example%3Async%2Fgdrive&per_page=100'; then
+    echo "unexpected gh api paginate query: \$*" >&2
+    exit 93
+  fi
+  if [ -n "\${FAKE_API_PR_URLS:-}" ]; then
+    printf '%s\n' "\${FAKE_API_PR_URLS}"
+  fi
+  exit 0
+fi
 if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "list" ]; then
-  if ! printf '%s' "\$*" | grep -Fq -- '--limit 100 --json url,isCrossRepository'; then
+  if ! printf '%s' "\$*" | grep -Fq -- '--limit 1000 --json url,isCrossRepository'; then
     echo "missing fork-safe gh pr list flags: \$*" >&2
     exit 91
   fi
@@ -2140,6 +2203,22 @@ if grep -q 'attacker/fork/pull/501' "${FORK_LOG}"; then
 fi
 grep -q '^pr edit https://github.com/example/repo/pull/502' "${FORK_LOG}"
 [ "$(get_out "${OUT_FORK2}" pr_url)" = "https://github.com/example/repo/pull/502" ]
+
+# 25c. With GITHUB_REPOSITORY set, uses server-side paginated gh api head=owner:branch filter
+: > "${FORK_LOG}"
+OUT_FORK3="${CASE_FORK}/out_fork3.txt"
+: > "${OUT_FORK3}"
+(
+  cd "${CASE_FORK}/work"
+  env PATH="${FORK_BIN}:${PATH}" GH_TOKEN="stub-token-for-test" \
+    GITHUB_REPOSITORY="example/repo" \
+    FAKE_API_PR_URLS='https://github.com/example/repo/pull/777' \
+    PR_HEAD="sync/gdrive" PR_BASE="main" PR_COMMIT="fedcba9" CLEAN_SUBDIR="inbox/gdrive" \
+    GITHUB_OUTPUT="${OUT_FORK3}" bash "${DELIVER_SH}" --open-pr >/dev/null
+)
+grep -q '^api --paginate repos/example/repo/pulls?state=open&base=main&head=example%3Async%2Fgdrive&per_page=100' "${FORK_LOG}"
+grep -q '^pr edit https://github.com/example/repo/pull/777' "${FORK_LOG}"
+[ "$(get_out "${OUT_FORK3}" pr_url)" = "https://github.com/example/repo/pull/777" ]
 echo "[PASS] task40-fork-pr-hijack-prevented"
 
 echo "All deliver.sh end-to-end tests passed."

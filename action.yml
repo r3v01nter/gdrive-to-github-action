@@ -275,6 +275,7 @@ runs:
       if: always()
       shell: bash
       run: |
+        [ -n "${RUNNER_TEMP:-}" ] || exit 0
         rm -f "${RUNNER_TEMP}/gdrive-sa.json" "${RUNNER_TEMP}/rclone.conf" "${RUNNER_TEMP}/rclone-filter.txt" "${RUNNER_TEMP}/gdrive_lsf.txt"
         rm -rf "${RUNNER_TEMP}/rclone-dl" "${RUNNER_TEMP}/rclone-bin" "${RUNNER_TEMP}/gdrive_raw" "${RUNNER_TEMP}/gdrive_stage"
         rm -rf "${RUNNER_TEMP}"/gdrive-pull.* "${RUNNER_TEMP}"/gdrive-raw.* "${RUNNER_TEMP}"/gdrive-stage.*

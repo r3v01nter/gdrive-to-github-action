@@ -31,13 +31,28 @@ open_pr() {
   local pr_body="Automated sync from Google Drive (run \`${GITHUB_RUN_ID:-local}\`, commit \`${PR_COMMIT}\`, target \`${display_target}\`). Review before merging."
   local pr_url existing_url err_file err_msg
 
-  err_file="$(mktemp)"
-  if ! existing_url="$(gh pr list --base "${pr_base}" --head "${PR_HEAD}" --state open --limit 100 --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // ""' 2>"${err_file}")"; then
-    err_msg="$(cat "${err_file}")"
+  if [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    local repo_owner enc_base enc_owner_head
+    repo_owner="${GITHUB_REPOSITORY%%/*}"
+    enc_base="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${pr_base}")"
+    enc_owner_head="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${repo_owner}:${PR_HEAD}")"
+    err_file="$(mktemp)"
+    if ! existing_url="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=${enc_base}&head=${enc_owner_head}&per_page=100" --jq '.[].html_url' 2>"${err_file}")"; then
+      err_msg="$(cat "${err_file}")"
+      rm -f "${err_file}"
+      handle_gh_error "list open Pull Requests" "${err_msg}"
+    fi
     rm -f "${err_file}"
-    handle_gh_error "list open Pull Requests" "${err_msg}"
+    existing_url="$(printf '%s\n' "${existing_url}" | sed -n '1p')"
+  else
+    err_file="$(mktemp)"
+    if ! existing_url="$(gh pr list --base "${pr_base}" --head "${PR_HEAD}" --state open --limit 1000 --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // ""' 2>"${err_file}")"; then
+      err_msg="$(cat "${err_file}")"
+      rm -f "${err_file}"
+      handle_gh_error "list open Pull Requests" "${err_msg}"
+    fi
+    rm -f "${err_file}"
   fi
-  rm -f "${err_file}"
 
   existing_url="$(printf '%s' "${existing_url}" | tr -d '[:space:]')"
   if [ -n "${existing_url}" ]; then

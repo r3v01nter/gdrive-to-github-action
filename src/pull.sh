@@ -170,17 +170,22 @@ if [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
   RCLONE_CACHE_DIR="${RUNNER_TOOL_CACHE}/rclone/${RCLONE_VERSION}/${RCLONE_ARCH}"
   RCLONE_CACHE_BIN="${RCLONE_CACHE_DIR}/rclone"
   if [ -f "${RCLONE_CACHE_BIN}" ] && [ ! -L "${RCLONE_CACHE_BIN}" ] && [ -x "${RCLONE_CACHE_BIN}" ]; then
-    # Strictly verify cached binary SHA-256 BEFORE executing it.
-    if ! echo "${RCLONE_BIN_SHA256}  ${RCLONE_CACHE_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+    # Copy into the job-private 0700 temp directory BEFORE verifying and executing (eliminates TOCTOU).
+    rm -rf "${RCLONE_BIN_DIR}"
+    mkdir -p "${RCLONE_BIN_DIR}"
+    if ! install -m 755 "${RCLONE_CACHE_BIN}" "${RCLONE_BIN}" 2>/dev/null; then
+      echo "[WARNING] Failed to copy cached rclone binary into private temp directory; downloading verified release."
+    elif ! echo "${RCLONE_BIN_SHA256}  ${RCLONE_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+      rm -f "${RCLONE_BIN}"
       echo "[WARNING] Cached rclone binary failed SHA-256 verification; discarding cache and downloading verified release."
     else
-      CACHED_VER="$("${RCLONE_CACHE_BIN}" version 2>/dev/null | sed -n '1p' || true)"
+      CACHED_VER="$("${RCLONE_BIN}" version 2>/dev/null | sed -n '1p' || true)"
       VER_RE="^rclone ${RCLONE_VERSION//./\\.}([[:space:]-]|$)"
       if printf '%s' "${CACHED_VER}" | grep -Eq "${VER_RE}"; then
-        RCLONE_BIN="${RCLONE_CACHE_BIN}"
         RCLONE_CACHE_HIT=true
-        echo "[INFO] Reusing cached rclone binary (SHA-256 verified): ${CACHED_VER}"
+        echo "[INFO] Reusing cached rclone binary (private copy, SHA-256 verified): ${CACHED_VER}"
       else
+        rm -f "${RCLONE_BIN}"
         echo "[INFO] Ignoring stale cached rclone binary (got '${CACHED_VER:-none}', expected '${RCLONE_VERSION}')."
       fi
     fi
@@ -203,10 +208,10 @@ if [ "${RCLONE_CACHE_HIT}" != "true" ]; then
     fail_with "PULL_FAILED" "SHA-256 verification failed for extracted rclone binary (${RCLONE_ARCH})."
   fi
   if [ -n "${RCLONE_CACHE_BIN}" ] && mkdir -p "${RCLONE_CACHE_DIR}" 2>/dev/null && [ -w "${RCLONE_CACHE_DIR}" ]; then
-    CACHE_TMP="${RCLONE_CACHE_DIR}/.rclone.tmp.$$"
-    if install -m 755 "${RCLONE_BIN}" "${CACHE_TMP}" 2>/dev/null && mv -f "${CACHE_TMP}" "${RCLONE_CACHE_BIN}" 2>/dev/null; then
+    CACHE_TMP="$(mktemp "${RCLONE_CACHE_DIR}/.rclone.tmp.XXXXXX" 2>/dev/null || true)"
+    if [ -n "${CACHE_TMP}" ] && install -m 755 "${RCLONE_BIN}" "${CACHE_TMP}" 2>/dev/null && mv -f "${CACHE_TMP}" "${RCLONE_CACHE_BIN}" 2>/dev/null; then
       echo "[INFO] Cached rclone ${RCLONE_VERSION} (${RCLONE_ARCH}) in RUNNER_TOOL_CACHE."
-    else
+    elif [ -n "${CACHE_TMP}" ]; then
       rm -f "${CACHE_TMP}" 2>/dev/null || true
     fi
   fi

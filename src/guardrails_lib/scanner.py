@@ -46,8 +46,8 @@ from .encoding import (
     collision_key,
     detect_text_encoding,
     format_display_path,
+    has_valid_gzip_header_stream,
     is_bzip2_archive,
-    is_gzip_archive,
     is_xz_archive,
     is_zstd_archive,
     is_zstd_suffix,
@@ -652,7 +652,8 @@ def run_guardrails(
                     )
 
                 has_tar = is_tar_suffix(fp.name) or has_tar_magic(magic_head)
-                has_real_gz = magic_head.startswith(GZIP_MAGIC) and (is_gzip_archive(magic_head) or ext == ".gz")
+                fh.seek(0)
+                has_real_gz = magic_head.startswith(GZIP_MAGIC) and (has_valid_gzip_header_stream(fh) or ext == ".gz")
                 has_bz2 = is_bzip2_archive(magic_head) or ext == ".bz2"
                 has_xz = is_xz_archive(magic_head) or ext == ".xz"
                 if has_tar or has_real_gz or has_bz2 or has_xz:

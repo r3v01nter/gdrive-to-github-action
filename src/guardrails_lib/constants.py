@@ -14,6 +14,11 @@ DEFAULT_MAX_UNZIP_TOTAL = 500 * 1024 * 1024  # 500 MiB
 DEFAULT_SCAN_TIMEOUT_SEC = 120.0
 MAX_CONTAINER_DEPTH = 3
 MAX_EMBEDDED_GZ_PROBES = 64
+MAX_TAR_METADATA_BYTES = 256 * 1024
+MAX_TAR_PAX_RECORDS = 1024
+MAX_TAR_TOTAL_METADATA_BYTES = 2 * 1024 * 1024
+MAX_GZIP_HEADER_BYTES = 64 * 1024
+MAX_LZMA_MEMLIMIT = 64 * 1024 * 1024
 STREAM_CHUNK = 64 * 1024  # 64 KiB streaming read/write/hash chunk
 CHUNK_BYTES = 1024 * 1024  # 1 MiB chunked secret scan window (divisible by 4 for UTF-32)
 CHUNK_OVERLAP = 8192  # covers long OIDC/GCP JWTs across 1 MiB boundaries
@@ -159,7 +164,7 @@ WINDOWS_RESERVED_NAMES = frozenset({
     "LPT\u00b2",
     "LPT\u00b3",
 })
-WINDOWS_FORBIDDEN_CHARS = frozenset('<>:"|?*')
+WINDOWS_FORBIDDEN_CHARS = frozenset('<>:"|?*\\')
 
 SENSITIVE_REGEXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\.env$", re.I),

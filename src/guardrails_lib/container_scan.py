@@ -23,6 +23,10 @@ from .constants import (
     GZIP_MAGIC,
     MAX_CONTAINER_DEPTH,
     MAX_EMBEDDED_GZ_PROBES,
+    MAX_LZMA_MEMLIMIT,
+    MAX_TAR_METADATA_BYTES,
+    MAX_TAR_PAX_RECORDS,
+    MAX_TAR_TOTAL_METADATA_BYTES,
     SENSITIVE_PATH_REGEXES,
     SENSITIVE_REGEXES,
     STREAM_CHUNK,
@@ -31,8 +35,8 @@ from .constants import (
 )
 from .encoding import (
     decode_zip_name,
+    has_valid_gzip_header_stream,
     is_bzip2_archive,
-    is_gzip_archive,
     is_xz_archive,
     is_zstd_archive,
     is_zstd_suffix,
@@ -152,6 +156,226 @@ def _range_contains_any(
         tail = buf[-_ZIP_SNIFF_OVERLAP:] if len(buf) > _ZIP_SNIFF_OVERLAP else buf
     return False
 
+def _range_has_valid_gzip(fh: IO[bytes], start: int, length: int | None) -> bool:
+    pos = fh.tell()
+    try:
+        fh.seek(start)
+        return has_valid_gzip_header_stream(fh, max_bytes=length)
+    finally:
+        fh.seek(pos)
+
+def _read_exact_stream(stream: IO[bytes], length: int, deadline: float | None = None) -> bytes:
+    buf = bytearray()
+    remaining = length
+    while remaining > 0:
+        check_deadline(deadline)
+        chunk = stream.read(min(STREAM_CHUNK, remaining))
+        if not chunk:
+            break
+        buf.extend(chunk)
+        remaining -= len(chunk)
+    return bytes(buf)
+
+class _PrependStream:
+    """Replay an already-read prefix before delegating subsequent reads to the inner stream."""
+
+    def __init__(self, prefix: bytes, inner: IO[bytes]) -> None:
+        self._prefix = memoryview(prefix)
+        self._pos = 0
+        self._inner = inner
+
+    def read(self, size: int = -1) -> bytes:
+        if self._pos < len(self._prefix):
+            if size is None or size < 0:
+                head = self._prefix[self._pos :].tobytes()
+                self._pos = len(self._prefix)
+                return head + self._inner.read(-1)
+            end = min(len(self._prefix), self._pos + size)
+            head = self._prefix[self._pos : end].tobytes()
+            self._pos = end
+            if len(head) < size:
+                return head + self._inner.read(size - len(head))
+            return head
+        return self._inner.read(size)
+
+    def tell(self) -> int:
+        return self._inner.tell() - (len(self._prefix) - self._pos)
+
+class _BoundedXZStream:
+    """Streaming .xz/.lzma reader enforcing memlimit and handling concatenated streams."""
+
+    def __init__(self, fh: IO[bytes], *, label: str, memlimit: int = MAX_LZMA_MEMLIMIT) -> None:
+        self._fh = fh
+        self._label = label
+        self._memlimit = memlimit
+        self._decomp: lzma.LZMADecompressor | None = lzma.LZMADecompressor(
+            format=lzma.FORMAT_AUTO,
+            memlimit=self._memlimit,
+        )
+        self._pending = b""
+        self._eof = False
+
+    def __enter__(self) -> _BoundedXZStream:
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        self._decomp = None
+        self._pending = b""
+
+    def _raise_lzma(self, exc: lzma.LZMAError) -> None:
+        if "memory" in str(exc).lower():
+            raise GuardrailError(
+                f"Blocked xz archive ({self._label}): decoder memory usage exceeded limit ({self._memlimit} B).",
+                error_code="SIZE_CEILING_EXCEEDED",
+            ) from exc
+        raise GuardrailError(
+            f"Blocked invalid/corrupt xz archive: {self._label}",
+            error_code="CORRUPT_ZIP",
+        ) from exc
+
+    def _advance_stream(self) -> bool:
+        """Start a fresh decompressor for concatenated .xz streams, skipping zero padding."""
+        while True:
+            if not self._pending:
+                if self._eof:
+                    self._decomp = None
+                    return False
+                chunk = self._fh.read(STREAM_CHUNK)
+                if not chunk:
+                    self._eof = True
+                    self._decomp = None
+                    return False
+                self._pending = chunk
+            stripped = self._pending.lstrip(b"\x00")
+            if stripped:
+                self._pending = stripped
+                self._decomp = lzma.LZMADecompressor(
+                    format=lzma.FORMAT_AUTO,
+                    memlimit=self._memlimit,
+                )
+                return True
+            self._pending = b""
+
+    def read(self, size: int = -1) -> bytes:
+        out = bytearray()
+        want_all = size is None or size < 0
+        remaining = 0 if want_all else size
+        if not want_all and remaining == 0:
+            return b""
+        while self._decomp is not None and (want_all or remaining > 0):
+            if self._decomp.eof:
+                self._pending = self._decomp.unused_data
+                if not self._advance_stream():
+                    break
+                continue
+            if self._pending:
+                src = self._pending
+                self._pending = b""
+            elif self._decomp.needs_input:
+                if self._eof:
+                    break
+                src = self._fh.read(STREAM_CHUNK)
+                if not src:
+                    self._eof = True
+                    break
+            else:
+                src = b""
+            max_len = STREAM_CHUNK if want_all else min(STREAM_CHUNK, remaining)
+            try:
+                piece = self._decomp.decompress(src, max_length=max_len)
+            except lzma.LZMAError as exc:
+                self._raise_lzma(exc)
+                return b""
+            if piece:
+                out.extend(piece)
+                if not want_all:
+                    remaining -= len(piece)
+            elif not self._decomp.eof and not self._decomp.needs_input:
+                continue
+            elif not self._decomp.eof and not self._pending and self._eof:
+                break
+        return bytes(out)
+
+def _count_pax_records(buf: bytes, label: str, deadline: float | None) -> int:
+    pos = 0
+    rec_count = 0
+    buf_len = len(buf)
+    while pos < buf_len and buf[pos] != 0:
+        check_deadline(deadline)
+        sp = buf.find(b" ", pos)
+        if sp == -1 or sp == pos:
+            break
+        len_bytes = buf[pos:sp]
+        if not len_bytes.isdigit() or len(len_bytes) > 10:
+            break
+        length = int(len_bytes)
+        if length < 5 or pos + length > buf_len:
+            break
+        rec_count += 1
+        if rec_count > MAX_TAR_PAX_RECORDS:
+            raise GuardrailError(
+                f"Blocked tar archive ({label}): PAX header record count exceeded limit ({MAX_TAR_PAX_RECORDS}).",
+                error_code="SIZE_CEILING_EXCEEDED",
+            )
+        pos += length
+    return rec_count
+
+def _make_bounded_tarinfo_cls(label: str, budget: ScanBudget) -> type[tarfile.TarInfo]:
+    """Build a per-archive TarInfo subclass capping PAX/GNU metadata size and record count."""
+    meta_bytes_used = 0
+    meta_header_count = 0
+
+    def _reserve_header(size: int) -> int:
+        nonlocal meta_bytes_used, meta_header_count
+        check_deadline(budget.deadline)
+        if size < 0:
+            raise GuardrailError(
+                f"Blocked invalid/corrupt tar archive (negative header size): {label}",
+                error_code="CORRUPT_ZIP",
+            )
+        if size > MAX_TAR_METADATA_BYTES:
+            raise GuardrailError(
+                f"Blocked tar archive ({label}): extended header exceeded single-header limit ({MAX_TAR_METADATA_BYTES} B).",
+                error_code="SIZE_CEILING_EXCEEDED",
+            )
+        block_len = ((size + 511) // 512) * 512
+        meta_header_count += 1
+        if meta_header_count > budget.max_entries:
+            raise GuardrailError(
+                f"Blocked tar archive ({label}): extended header count exceeded MAX_ZIP_ENTRIES ({budget.max_entries}).",
+                error_code="ZIP_FILE_COUNT_EXCEEDED",
+            )
+        if meta_bytes_used + size > MAX_TAR_TOTAL_METADATA_BYTES or meta_bytes_used + block_len > MAX_TAR_TOTAL_METADATA_BYTES:
+            raise GuardrailError(
+                f"Blocked tar archive ({label}): cumulative extended headers exceeded limit ({MAX_TAR_TOTAL_METADATA_BYTES} B).",
+                error_code="SIZE_CEILING_EXCEEDED",
+            )
+        meta_bytes_used += block_len
+        return block_len
+
+    class _BoundedTarInfo(tarfile.TarInfo):
+        def _proc_gnulong(self, tarfile_obj: tarfile.TarFile) -> tarfile.TarInfo:
+            _reserve_header(self.size)
+            return super()._proc_gnulong(tarfile_obj)  # type: ignore[misc,no-any-return]
+
+        def _proc_pax(self, tarfile_obj: tarfile.TarFile) -> tarfile.TarInfo:
+            block_len = _reserve_header(self.size)
+            orig_fileobj = tarfile_obj.fileobj
+            buf = _read_exact_stream(orig_fileobj, block_len, budget.deadline)
+            if len(buf) < block_len:
+                raise GuardrailError(
+                    f"Blocked invalid/corrupt tar archive (truncated PAX header): {label}",
+                    error_code="CORRUPT_ZIP",
+                )
+            _count_pax_records(buf, label, budget.deadline)
+            tarfile_obj.fileobj = cast(IO[bytes], _PrependStream(buf, orig_fileobj))
+            try:
+                return super()._proc_pax(tarfile_obj)  # type: ignore[misc,no-any-return]
+            finally:
+                tarfile_obj.fileobj = orig_fileobj
+
+    return _BoundedTarInfo
+
 def _merge_hits(target: list[str], incoming: list[str]) -> None:
     for item in incoming:
         if item not in target:
@@ -200,7 +424,7 @@ def _scan_embedded_container_range(
                 ),
             )
             return True
-        if head.startswith(GZIP_MAGIC) and is_gzip_archive(head):
+        if head.startswith(GZIP_MAGIC) and _range_has_valid_gzip(spool, 0, None):
             if depth >= MAX_CONTAINER_DEPTH:
                 raise GuardrailError(
                     f"[DISGUISED_ARCHIVE] Container nesting depth exceeded limit ({MAX_CONTAINER_DEPTH}): {rel_disp}",
@@ -434,7 +658,7 @@ def _scan_stream_range(
     head0 = _read_at(fh, start, min(512, length))
     if (
         head0.startswith(ZIP_MAGICS)
-        or (head0.startswith(GZIP_MAGIC) and is_gzip_archive(head0))
+        or (head0.startswith(GZIP_MAGIC) and _range_has_valid_gzip(fh, start, length))
         or has_tar_magic(head0)
     ):
         if _scan_embedded_container_range(
@@ -459,7 +683,7 @@ def _scan_stream_range(
             pay_head = _read_at(fh, pay_start, min(512, pay_len))
             may_be_container = (
                 pay_head.startswith(ZIP_MAGICS)
-                or (pay_head.startswith(GZIP_MAGIC) and is_gzip_archive(pay_head))
+                or (pay_head.startswith(GZIP_MAGIC) and _range_has_valid_gzip(fh, pay_start, pay_len))
                 or has_tar_magic(pay_head)
                 or (
                     has_zip_sig
@@ -515,13 +739,16 @@ class _BudgetedStream:
 
     def __init__(
         self,
-        raw: IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile,
+        raw: IO[bytes] | gzip.GzipFile | bz2.BZ2File | _BoundedXZStream,
         label: str,
         budget: ScanBudget,
+        *,
+        max_read_bytes: int | None = None,
     ) -> None:
         self._raw = raw
         self._label = label
         self._budget = budget
+        self._max_read_bytes = max_read_bytes
 
     def read(self, size: int = -1) -> bytes:
         check_deadline(self._budget.deadline)
@@ -532,23 +759,36 @@ class _BudgetedStream:
             remaining = None if (size is None or size < 0) else size
             while remaining is None or remaining > 0:
                 check_deadline(self._budget.deadline)
+                rem_budget = self._budget.remaining
                 to_read = STREAM_CHUNK if remaining is None else min(STREAM_CHUNK, remaining)
+                to_read = min(to_read, rem_budget + 1)
                 chunk = self._raw.read(to_read)
                 if not chunk:
                     break
+                if self._max_read_bytes is not None and len(buf) + len(chunk) > self._max_read_bytes:
+                    raise GuardrailError(
+                        f"Blocked oversized archive stream read ({self._label}): exceeded single-read ceiling.",
+                        error_code="SIZE_CEILING_EXCEEDED",
+                    )
                 self._budget.consume_bytes(len(chunk), self._label)
                 buf.extend(chunk)
                 if remaining is not None:
                     remaining -= len(chunk)
             return bytes(buf)
-        chunk = self._raw.read(size)
+        to_read = min(size, self._budget.remaining + 1)
+        chunk = self._raw.read(to_read)
         if chunk:
+            if self._max_read_bytes is not None and len(chunk) > self._max_read_bytes:
+                raise GuardrailError(
+                    f"Blocked oversized archive stream read ({self._label}): exceeded single-read ceiling.",
+                    error_code="SIZE_CEILING_EXCEEDED",
+                )
             self._budget.consume_bytes(len(chunk), self._label)
         return chunk
 
 
 def _spool_member_stream(
-    src: IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile,
+    src: IO[bytes] | gzip.GzipFile | bz2.BZ2File | _BoundedXZStream,
     label: str,
     *,
     max_single_bytes: int,
@@ -625,7 +865,7 @@ def _inspect_spooled_stream(
 
     low_member = member_name.lower()
     tar_like = is_tar_suffix(member_name) or has_tar_magic(head)
-    gz_like = head.startswith(GZIP_MAGIC) and (is_gzip_archive(head) or low_member.endswith(".gz"))
+    gz_like = head.startswith(GZIP_MAGIC) and (_range_has_valid_gzip(spool, 0, None) or low_member.endswith(".gz"))
     bz2_like = is_bzip2_archive(head) or low_member.endswith(".bz2")
     xz_like = is_xz_archive(head) or low_member.endswith(".xz")
     if tar_like or gz_like or bz2_like or xz_like:
@@ -659,7 +899,7 @@ def _inspect_spooled_stream(
             raise
 
 def _inspect_member_stream(
-    src: IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile,
+    src: IO[bytes] | gzip.GzipFile | bz2.BZ2File | _BoundedXZStream,
     member_name: str,
     rel_disp: str,
     hits: list[str],
@@ -724,7 +964,7 @@ def _scan_metadata_bytes(
         bio = io.BytesIO(raw)
         if (
             raw.startswith(ZIP_MAGICS)
-            or (raw.startswith(GZIP_MAGIC) and is_gzip_archive(raw))
+            or (raw.startswith(GZIP_MAGIC) and _range_has_valid_gzip(bio, 0, len(raw)))
             or has_tar_magic(raw)
         ):
             if _scan_embedded_container_range(
@@ -748,7 +988,7 @@ def _scan_metadata_bytes(
                 pay_slice = raw[pay_start : pay_start + pay_len]
                 may_be_container = (
                     pay_slice.startswith(ZIP_MAGICS)
-                    or (pay_slice.startswith(GZIP_MAGIC) and is_gzip_archive(pay_slice))
+                    or (pay_slice.startswith(GZIP_MAGIC) and _range_has_valid_gzip(bio, pay_start, pay_len))
                     or has_tar_magic(pay_slice)
                     or b"PK\x03\x04" in pay_slice
                     or b"PK\x05\x06" in pay_slice
@@ -889,13 +1129,18 @@ def _scan_office_zip_fileobj(
                 check_deadline(budget.deadline)
                 budget.consume_entry(rel_disp)
                 member_name = decode_zip_name(info)
-                if info.is_dir():
-                    continue
-                if info.flag_bits & 0x1:
+                if (info.flag_bits & 0x1) or info.compress_type == 99:
                     raise GuardrailError(
                         f"Blocked encrypted container: {rel_disp}",
                         error_code="ENCRYPTED_ZIP",
                     )
+                if info.is_dir():
+                    if info.file_size != 0 or info.compress_size != 0:
+                        raise GuardrailError(
+                            f"Blocked corrupt ZIP/office container (directory entry has data): {rel_disp}",
+                            error_code="CORRUPT_ZIP",
+                        )
+                    continue
                 if info.file_size > max_single_bytes:
                     raise GuardrailError(
                         f"Blocked oversized member inside container: {rel_disp}",
@@ -934,7 +1179,7 @@ def _scan_office_zip_fileobj(
                             error_code="ENCRYPTED_ZIP",
                         ) from exc
                     raise
-    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError) as exc:
         raise GuardrailError(
             f"Blocked corrupt ZIP/office container: {rel_disp}",
             error_code="CORRUPT_ZIP",
@@ -967,13 +1212,15 @@ def scan_office_zip_readonly(
 def _open_decompressed_stream(
     fh: IO[bytes],
     compression: str | None,
-) -> contextlib.AbstractContextManager[IO[bytes] | gzip.GzipFile | bz2.BZ2File | lzma.LZMAFile]:
+    *,
+    label: str = "",
+) -> contextlib.AbstractContextManager[IO[bytes] | gzip.GzipFile | bz2.BZ2File | _BoundedXZStream]:
     if compression == "gz":
         return gzip.GzipFile(fileobj=fh, mode="rb")
     if compression == "bz2":
         return bz2.BZ2File(fh, mode="rb")
     if compression == "xz":
-        return lzma.LZMAFile(fh, mode="rb")
+        return _BoundedXZStream(fh, label=label, memlimit=MAX_LZMA_MEMLIMIT)
     return contextlib.nullcontext(fh)
 
 
@@ -998,7 +1245,7 @@ def _scan_tar_or_gzip_fileobj(
     detected_comp = compression
     if detected_comp is None:
         low_rel = rel_disp.lower()
-        if head.startswith(GZIP_MAGIC) and (is_gzip_archive(head) or low_rel.endswith((".gz", ".tgz", ".tar.gz"))):
+        if head.startswith(GZIP_MAGIC) and (_range_has_valid_gzip(fh, 0, None) or low_rel.endswith((".gz", ".tgz", ".tar.gz"))):
             detected_comp = "gz"
         elif is_bzip2_archive(head) or low_rel.endswith((".bz2", ".tbz2", ".tar.bz2")):
             detected_comp = "bz2"
@@ -1008,13 +1255,25 @@ def _scan_tar_or_gzip_fileobj(
     hits: list[str] = []
     if is_tar:
         try:
-            with _open_decompressed_stream(fh, detected_comp) as raw_stream:
-                budgeted = _BudgetedStream(raw_stream, rel_disp, budget)
+            with _open_decompressed_stream(fh, detected_comp, label=rel_disp) as raw_stream:
+                budgeted = _BudgetedStream(
+                    raw_stream,
+                    rel_disp,
+                    budget,
+                    max_read_bytes=max(max_single_bytes, MAX_TAR_METADATA_BYTES, 4096),
+                )
+                bounded_tarinfo = _make_bounded_tarinfo_cls(rel_disp, budget)
                 # Sequential streaming mode ensures oversized PAX/GNU headers consume ScanBudget immediately.
-                with tarfile.open(fileobj=cast(IO[bytes], budgeted), mode="r|") as tf:
+                with tarfile.open(fileobj=cast(IO[bytes], budgeted), mode="r|", tarinfo=bounded_tarinfo) as tf:
                     for member in tf:
                         check_deadline(budget.deadline)
                         budget.consume_entry(rel_disp)
+                        if member.name:
+                            scan_text_for_hits(member.name, hits, deadline=budget.deadline)
+                        if member.linkname:
+                            scan_text_for_hits(member.linkname, hits, deadline=budget.deadline)
+                        for pk, pv in member.pax_headers.items():
+                            scan_text_for_hits(f"{pk}={pv}", hits, deadline=budget.deadline)
                         mname = member.name.replace("\\", "/")
                         if "\x00" in mname or mname.startswith("/") or re.match(r"^[A-Za-z]:", mname) or ".." in PurePosixPath(mname).parts:
                             raise GuardrailError(
@@ -1026,14 +1285,19 @@ def _scan_tar_or_gzip_fileobj(
                                 f"Blocked symlink/device member inside tar archive: {rel_disp}",
                                 error_code="PROTECTED_PATH_BLOCKED",
                             )
-                        if not member.isfile():
-                            continue
                         mparts = PurePosixPath(mname).parts
                         if has_permanent_protected_part(mparts):
                             raise GuardrailError(
                                 f"Blocked protected path inside tar archive: {rel_disp}",
                                 error_code="PROTECTED_PATH_BLOCKED",
                             )
+                        if not member.isfile():
+                            if member.size != 0:
+                                raise GuardrailError(
+                                    f"Blocked non-regular tar member with non-zero payload in {rel_disp}",
+                                    error_code="CORRUPT_ZIP",
+                                )
+                            continue
                         if any(srx.search(PurePosixPath(mname).name) for srx in SENSITIVE_REGEXES) or any(
                             srx.search(mname) for srx in SENSITIVE_PATH_REGEXES
                         ):
@@ -1057,6 +1321,8 @@ def _scan_tar_or_gzip_fileobj(
                                     budget=budget,
                                     charge_budget=False,
                                 )
+                    for pk, pv in tf.pax_headers.items():
+                        scan_text_for_hits(f"{pk}={pv}", hits, deadline=budget.deadline)
         except (tarfile.TarError, gzip.BadGzipFile, lzma.LZMAError, zlib.error, EOFError, OSError) as exc:
             raise GuardrailError(
                 f"Blocked invalid/corrupt tar archive: {rel_disp}",
@@ -1069,7 +1335,7 @@ def _scan_tar_or_gzip_fileobj(
         suf = suffix_map.get(comp_kind, ".gz")
         inner_name = rel_disp[: -len(suf)] if rel_disp.lower().endswith(suf) else rel_disp
         try:
-            with _open_decompressed_stream(fh, comp_kind) as comp_stream:
+            with _open_decompressed_stream(fh, comp_kind, label=rel_disp) as comp_stream:
                 budget.consume_entry(rel_disp)
                 _inspect_member_stream(
                     comp_stream,

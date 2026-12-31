@@ -43,6 +43,7 @@ from guardrails_lib import (  # noqa: E402,F401
     has_embedded_unsupported_archive,
     has_permanent_protected_part,
     has_tar_magic,
+    has_valid_gzip_header_stream,
     is_agent_config_path,
     is_ascii_magic_binary,
     is_build_config_path,

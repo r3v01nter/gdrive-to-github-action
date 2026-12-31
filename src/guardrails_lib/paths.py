@@ -22,19 +22,37 @@ from .encoding import collision_key, format_display_path, safe_log_str
 
 MAX_IGNORE_RULES = 200
 MAX_IGNORE_FILE_BYTES = 256 * 1024
+MAX_GLOB_DOUBLESTARS = 4
 _IGNORE_RULE_NAME_RE = re.compile(r"^(?:\*|[A-Z][A-Z0-9_]*)$")
 _WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 
+def _normalize_glob_doublestars(pattern: str) -> str:
+    """Collapse consecutive '**/**' segments and repeated '****' runs to bound regex backtracking."""
+    collapsed_stars = re.sub(r"\*{3,}", "**", pattern)
+    segs = collapsed_stars.split("/")
+    out_segs: list[str] = []
+    for seg in segs:
+        if seg == "**" and out_segs and out_segs[-1] == "**":
+            continue
+        out_segs.append(seg)
+    return "/".join(out_segs)
+
 def _posix_glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Translate a POSIX relative glob to regex where '*' does not cross '/'."""
+    norm_pattern = _normalize_glob_doublestars(pattern)
+    if norm_pattern.count("**") > MAX_GLOB_DOUBLESTARS:
+        raise GuardrailError(
+            f"[INVALID_INPUT] Glob pattern exceeds maximum '**' count ({MAX_GLOB_DOUBLESTARS}).",
+            error_code="INVALID_INPUT",
+        )
     out: list[str] = ["^"]
     idx = 0
-    length = len(pattern)
+    length = len(norm_pattern)
     while idx < length:
-        ch = pattern[idx]
+        ch = norm_pattern[idx]
         if ch == "*":
-            if idx + 1 < length and pattern[idx + 1] == "*":
-                if idx + 2 < length and pattern[idx + 2] == "/":
+            if idx + 1 < length and norm_pattern[idx + 1] == "*":
+                if idx + 2 < length and norm_pattern[idx + 2] == "/":
                     out.append("(?:.*/)?")
                     idx += 3
                 else:
@@ -47,12 +65,12 @@ def _posix_glob_to_regex(pattern: str) -> re.Pattern[str]:
             out.append("[^/]")
             idx += 1
         elif ch == "[":
-            end = pattern.find("]", idx + 1)
+            end = norm_pattern.find("]", idx + 1)
             if end == -1:
                 out.append(re.escape(ch))
                 idx += 1
             else:
-                body = pattern[idx + 1 : end]
+                body = norm_pattern[idx + 1 : end]
                 if body.startswith("!"):
                     body = "^" + body[1:]
                 out.append("[" + body + "]")
@@ -138,7 +156,9 @@ def load_ignore_rules(
                 error_code="INVALID_INPUT",
             )
         try:
-            compiled = _posix_glob_to_regex(raw_glob)
+            compiled = _posix_glob_to_regex(_normalize_glob_doublestars(raw_glob))
+        except GuardrailError:
+            raise
         except re.error as exc:
             raise GuardrailError(
                 f"[INVALID_INPUT] Invalid glob pattern in .gdrive-sync-ignore on line {lineno}: "

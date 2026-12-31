@@ -63,23 +63,16 @@ def is_valid_jwt_candidate(token: str) -> bool:
             return False
     return True
 
-def _is_template_wrapped(val: str) -> bool:
-    if val.startswith("<") and val.endswith(">") and len(val) >= 3 and not any(ch.isspace() for ch in val):
-        return True
-    if val.startswith("${") and val.endswith("}") and len(val) >= 4:
-        return True
-    if val.startswith("{{") and val.endswith("}}") and len(val) >= 5:
-        return True
-    if val.startswith("$(") and val.endswith(")") and len(val) >= 4:
-        return True
-    return False
+_TEMPLATE_UPPER_RE = re.compile(r"^[A-Z][A-Z0-9_.-]{0,63}$")
+_TEMPLATE_LOWER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_TEMPLATE_EXTRA_LOWER_WORDS = frozenset({
+    "get", "set", "read", "fetch", "load", "env", "var", "db", "app",
+    "service", "svc", "host", "port", "user", "username", "pw", "id",
+    "name", "url", "uri", "cert", "region", "org", "repo", "project",
+    "account", "default", "config", "cfg",
+})
 
-def is_placeholder_value(val: str) -> bool:
-    """Return True only when the entire candidate value is a template or placeholder phrase."""
-    if not val:
-        return True
-    if _is_template_wrapped(val):
-        return True
+def _is_placeholder_word_phrase(val: str) -> bool:
     if REPEATED_MASK_RE.fullmatch(val):
         return True
     tokens = [tok for tok in re.split(r"[_.\-]+", val.lower()) if tok]
@@ -88,6 +81,37 @@ def is_placeholder_value(val: str) -> bool:
     if not any(tok in PLACEHOLDER_MARKER_WORDS for tok in tokens):
         return False
     return all(tok in PLACEHOLDER_ALLOWED_WORDS or tok.isdigit() for tok in tokens)
+
+def _is_template_wrapped(val: str) -> bool:
+    inner: str | None = None
+    if val.startswith("<") and val.endswith(">") and len(val) >= 3 and not any(ch.isspace() for ch in val):
+        inner = val[1:-1]
+    elif val.startswith("${") and val.endswith("}") and len(val) >= 4:
+        inner = val[2:-1]
+    elif val.startswith("{{") and val.endswith("}}") and len(val) >= 5:
+        inner = val[2:-2]
+    elif val.startswith("$(") and val.endswith(")") and len(val) >= 4:
+        inner = val[2:-1]
+    if inner is None or not inner:
+        return False
+    if _TEMPLATE_UPPER_RE.fullmatch(inner):
+        return True
+    if _TEMPLATE_LOWER_RE.fullmatch(inner):
+        tokens = [tok for tok in re.split(r"[_.\-]+", inner) if tok]
+        if tokens and all(
+            tok in PLACEHOLDER_ALLOWED_WORDS or tok in _TEMPLATE_EXTRA_LOWER_WORDS
+            for tok in tokens
+        ):
+            return True
+    return _is_placeholder_word_phrase(inner)
+
+def is_placeholder_value(val: str) -> bool:
+    """Return True only when the entire candidate value is a template or placeholder phrase."""
+    if not val:
+        return True
+    if _is_template_wrapped(val):
+        return True
+    return _is_placeholder_word_phrase(val)
 
 def is_high_signal_url_basic_auth(user: str, password: str, host: str) -> bool:
     if not user or not password or not host:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import lzma
 import re
 import stat
 import zipfile
@@ -119,16 +120,25 @@ def safe_extract_zip(
                     )
                 if budget is not None:
                     budget.consume_entry(zip_disp)
+                decoded_name = decode_zip_name(info)
+                member_disp = format_display_path(decoded_name, show_names)
+                if (info.flag_bits & 0x1) or info.compress_type == 99:
+                    raise GuardrailError(
+                        f"Blocked encrypted/password-protected zip archive: {zip_disp} -> {member_disp}",
+                        error_code="ENCRYPTED_ZIP",
+                    )
                 if info.is_dir():
+                    if info.file_size != 0 or info.compress_size != 0:
+                        raise GuardrailError(
+                            f"Blocked invalid/corrupt zip archive (directory entry has data): {zip_disp} -> {member_disp}",
+                            error_code="CORRUPT_ZIP",
+                        )
                     continue
                 if len(staged_exact) >= max_staged_files:
                     raise GuardrailError(
                         f"Blocked zip extraction ({zip_disp}): staged file count exceeded MAX_STAGED_FILES ({max_staged_files}).",
                         error_code="ZIP_FILE_COUNT_EXCEEDED",
                     )
-
-                decoded_name = decode_zip_name(info)
-                member_disp = format_display_path(decoded_name, show_names)
                 if "\x00" in decoded_name:
                     raise GuardrailError(
                         f"Blocked unsafe zip entry containing NUL byte: {zip_disp}",
@@ -300,7 +310,7 @@ def safe_extract_zip(
                             f"Blocked disguised nested zip archive inside zip: {zip_disp} -> {member_disp}",
                             error_code="DISGUISED_ARCHIVE",
                         )
-    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError) as exc:
         raise GuardrailError(
             f"Blocked invalid/corrupt zip archive: {zip_disp}",
             error_code="CORRUPT_ZIP",
