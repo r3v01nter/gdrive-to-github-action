@@ -379,6 +379,7 @@ run_pull "arm64" \
   FAKE_UNAME_M="aarch64" \
   EXPECTED_RCLONE_ARCH="linux-arm64" \
   EXPECTED_PINNED_SHA256="${PINNED_SHA256_ARM64}" \
+  EXPECTED_PINNED_BIN_SHA256="${PINNED_BIN_SHA256_ARM64}" \
   FAKE_CURL_LOG="${ARM_CURL_LOG}" >/dev/null 2>&1
 grep -q 'rclone-v1.76.1-linux-arm64.zip' "${ARM_CURL_LOG}"
 assert_creds_cleaned "arm64"
