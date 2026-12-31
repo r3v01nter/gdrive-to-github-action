@@ -356,23 +356,24 @@ def _make_bounded_tarinfo_cls(label: str, budget: ScanBudget) -> type[tarfile.Ta
     class _BoundedTarInfo(tarfile.TarInfo):
         def _proc_gnulong(self, tarfile_obj: tarfile.TarFile) -> tarfile.TarInfo:
             _reserve_header(self.size)
-            return super()._proc_gnulong(tarfile_obj)  # type: ignore[misc,no-any-return]
+            return super()._proc_gnulong(tarfile_obj)  # type: ignore[misc]
 
         def _proc_pax(self, tarfile_obj: tarfile.TarFile) -> tarfile.TarInfo:
             block_len = _reserve_header(self.size)
-            orig_fileobj = tarfile_obj.fileobj
-            buf = _read_exact_stream(orig_fileobj, block_len, budget.deadline)
+            orig_raw = tarfile_obj.fileobj
+            orig_io = cast(IO[bytes], orig_raw)
+            buf = _read_exact_stream(orig_io, block_len, budget.deadline)
             if len(buf) < block_len:
                 raise GuardrailError(
                     f"Blocked invalid/corrupt tar archive (truncated PAX header): {label}",
                     error_code="CORRUPT_ZIP",
                 )
             _count_pax_records(buf, label, budget.deadline)
-            tarfile_obj.fileobj = cast(IO[bytes], _PrependStream(buf, orig_fileobj))
+            tarfile_obj.fileobj = cast(IO[bytes], _PrependStream(buf, orig_io))
             try:
-                return super()._proc_pax(tarfile_obj)  # type: ignore[misc,no-any-return]
+                return super()._proc_pax(tarfile_obj)  # type: ignore[misc]
             finally:
-                tarfile_obj.fileobj = orig_fileobj
+                tarfile_obj.fileobj = orig_raw
 
     return _BoundedTarInfo
 
