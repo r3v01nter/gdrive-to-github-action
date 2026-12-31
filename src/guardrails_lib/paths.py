@@ -38,7 +38,8 @@ def _normalize_glob_doublestars(pattern: str) -> str:
         out_segs.append(seg)
     return "/".join(out_segs)
 
-_GlobToken = tuple[str, object]
+_GlobClass = tuple[bool, frozenset[str], tuple[tuple[str, str], ...]]
+_GlobToken = tuple[str, str | _GlobClass | None]
 
 def _compile_glob_segment(seg: str) -> list[_GlobToken]:
     tokens: list[_GlobToken] = []
@@ -100,8 +101,8 @@ def _token_matches_char(token: _GlobToken, ch: str) -> bool:
         return True
     if kind == "LIT":
         return ch == data
-    if kind == "CLASS":
-        negated, chars, ranges = data  # type: ignore[misc]
+    if kind == "CLASS" and isinstance(data, tuple):
+        negated, chars, ranges = data
         hit = ch in chars
         if not hit:
             oc = ord(ch)
