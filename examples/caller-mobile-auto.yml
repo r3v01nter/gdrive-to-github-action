@@ -67,8 +67,10 @@ jobs:
           import os
           import re
           import secrets
+          import select
           import subprocess
           import sys
+          import time
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -76,6 +78,41 @@ jobs:
           MARKER = "<!-- gdrive-ai-advisory -->"
           MAX_DIFF_CHARS = 24000
           MAX_RESP_BYTES = 256 * 1024
+          MAX_COMMENT_PAGES = 10
+          MAX_COMMENT_API_BYTES = 512 * 1024
+
+          def _run_bounded_gh(cmd, *, max_bytes, timeout_sec):
+              proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              assert proc.stdout is not None
+              fd = proc.stdout.fileno()
+              buf = bytearray()
+              deadline = time.monotonic() + timeout_sec
+              overflow = False
+              try:
+                  while True:
+                      rem = deadline - time.monotonic()
+                      if rem <= 0:
+                          proc.kill()
+                          proc.wait(timeout=5)
+                          raise TimeoutError("gh api timed out")
+                      ready, _, _ = select.select([fd], [], [], rem)
+                      if not ready:
+                          proc.kill()
+                          proc.wait(timeout=5)
+                          raise TimeoutError("gh api timed out")
+                      chunk = os.read(fd, min(4096, max_bytes - len(buf) + 1))
+                      if not chunk:
+                          break
+                      buf.extend(chunk)
+                      if len(buf) > max_bytes:
+                          overflow = True
+                          proc.kill()
+                          proc.wait(timeout=5)
+                          break
+                  rc = proc.wait(timeout=5) if not overflow else -1
+              finally:
+                  proc.stdout.close()
+              return rc, bytes(buf), overflow
 
           api_key = os.environ.get("LLM_API_KEY", "").strip()
           if not api_key:
@@ -204,8 +241,10 @@ jobs:
               print("::warning::Unexpected LLM response format; skipping comment.")
               sys.exit(0)
 
-          # Defuse accidental marker spoofing, workflow commands, and @mentions.
+          # Defuse accidental marker spoofing, external images/links, workflow commands, and @mentions.
           sanitized = review_text.replace(MARKER, "")
+          sanitized = re.sub(r"!\[([^\[\]]*)\]\([^)]*\)", r"[image omitted: \1]", sanitized)
+          sanitized = re.sub(r"\[([^\[\]]+)\]\([^)]*\)", r"\1 (link stripped)", sanitized)
           sanitized = re.sub(r"(?m)^::", r"\\::", sanitized)
           sanitized = sanitized.replace("@", "@\u200b")
           heading = (
@@ -228,32 +267,62 @@ jobs:
           )
 
           existing_id = None
-          list_proc = subprocess.run(
-              ["gh", "api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"],
-              capture_output=True,
-              text=True,
-              encoding="utf-8",
-              check=False,
+          comment_scan_ok = True
+          api_bytes_total = 0
+          jq_expr = (
+              "[.[] | {id: .id, login: ((.user // {}).login // \"\"), "
+              f"has_marker: ((.body // \"\") | contains({json.dumps(MARKER)}))}}]"
           )
-          if list_proc.returncode == 0 and list_proc.stdout.strip():
+          for page_num in range(1, MAX_COMMENT_PAGES + 1):
+              remaining_bytes = MAX_COMMENT_API_BYTES - api_bytes_total
+              if remaining_bytes <= 0:
+                  print("::warning::PR comment metadata exceeded 512 KiB cap; skipping AI comment update.")
+                  comment_scan_ok = False
+                  break
               try:
-                  # --paginate emits concatenated JSON arrays when multiple pages exist.
-                  decoder = json.JSONDecoder()
-                  idx = 0
-                  raw_comments = list_proc.stdout
-                  while idx < len(raw_comments):
-                      while idx < len(raw_comments) and raw_comments[idx].isspace():
-                          idx += 1
-                      if idx >= len(raw_comments):
-                          break
-                      page, idx = decoder.raw_decode(raw_comments, idx)
-                      if isinstance(page, list):
-                          for item in page:
-                              login = (item.get("user") or {}).get("login", "")
-                              if login == "github-actions[bot]" and MARKER in (item.get("body") or ""):
-                                  existing_id = item.get("id")
+                  rc, raw_bytes, overflow = _run_bounded_gh(
+                      [
+                          "gh",
+                          "api",
+                          f"repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page_num}",
+                          "--jq",
+                          jq_expr,
+                      ],
+                      max_bytes=remaining_bytes,
+                      timeout_sec=30,
+                  )
+              except TimeoutError:
+                  print(f"::warning::Timed out listing PR comments on page {page_num}; skipping AI comment update.")
+                  comment_scan_ok = False
+                  break
+              if overflow:
+                  print("::warning::PR comment metadata exceeded 512 KiB cap; skipping AI comment update.")
+                  comment_scan_ok = False
+                  break
+              if rc != 0:
+                  print("::warning::Failed to list PR comments for deduplication; skipping AI comment update.")
+                  comment_scan_ok = False
+                  break
+              api_bytes_total += len(raw_bytes)
+              raw_page = raw_bytes.decode("utf-8", errors="replace")
+              try:
+                  items = json.loads(raw_page) if raw_page.strip() else []
               except ValueError:
-                  pass
+                  comment_scan_ok = False
+                  break
+              if not isinstance(items, list):
+                  comment_scan_ok = False
+                  break
+              for item in items:
+                  if item.get("login") == "github-actions[bot]" and item.get("has_marker") is True:
+                      existing_id = item.get("id")
+              if len(items) < 100:
+                  break
+          else:
+              print(f"::warning::PR comments reached {MAX_COMMENT_PAGES}-page cap; skipping AI comment update.")
+              comment_scan_ok = False
+          if not comment_scan_ok:
+              sys.exit(0)
 
           api_payload = json.dumps({"body": comment_body})
           if existing_id is not None:

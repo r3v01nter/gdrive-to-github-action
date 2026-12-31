@@ -22,12 +22,13 @@ from .encoding import collision_key, format_display_path, safe_log_str
 
 MAX_IGNORE_RULES = 200
 MAX_IGNORE_FILE_BYTES = 256 * 1024
+MAX_IGNORE_GLOB_LEN = 256
 MAX_GLOB_DOUBLESTARS = 4
 _IGNORE_RULE_NAME_RE = re.compile(r"^(?:\*|[A-Z][A-Z0-9_]*)$")
 _WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 
 def _normalize_glob_doublestars(pattern: str) -> str:
-    """Collapse consecutive '**/**' segments and repeated '****' runs to bound regex backtracking."""
+    """Collapse consecutive '**/**' segments and repeated '****' runs to bound glob complexity."""
     collapsed_stars = re.sub(r"\*{3,}", "**", pattern)
     segs = collapsed_stars.split("/")
     out_segs: list[str] = []
@@ -37,55 +38,150 @@ def _normalize_glob_doublestars(pattern: str) -> str:
         out_segs.append(seg)
     return "/".join(out_segs)
 
-def _posix_glob_to_regex(pattern: str) -> re.Pattern[str]:
-    """Translate a POSIX relative glob to regex where '*' does not cross '/'."""
-    norm_pattern = _normalize_glob_doublestars(pattern)
-    if norm_pattern.count("**") > MAX_GLOB_DOUBLESTARS:
-        raise GuardrailError(
-            f"[INVALID_INPUT] Glob pattern exceeds maximum '**' count ({MAX_GLOB_DOUBLESTARS}).",
-            error_code="INVALID_INPUT",
-        )
-    out: list[str] = ["^"]
+_GlobToken = tuple[str, object]
+
+def _compile_glob_segment(seg: str) -> list[_GlobToken]:
+    tokens: list[_GlobToken] = []
     idx = 0
-    length = len(norm_pattern)
+    length = len(seg)
     while idx < length:
-        ch = norm_pattern[idx]
+        ch = seg[idx]
         if ch == "*":
-            if idx + 1 < length and norm_pattern[idx + 1] == "*":
-                if idx + 2 < length and norm_pattern[idx + 2] == "/":
-                    out.append("(?:.*/)?")
-                    idx += 3
-                else:
-                    out.append(".*")
-                    idx += 2
-            else:
-                out.append("[^/]*")
-                idx += 1
+            if not tokens or tokens[-1][0] != "STAR":
+                tokens.append(("STAR", None))
+            idx += 1
         elif ch == "?":
-            out.append("[^/]")
+            tokens.append(("ANY", None))
             idx += 1
         elif ch == "[":
-            end = norm_pattern.find("]", idx + 1)
+            end = seg.find("]", idx + 1)
             if end == -1:
-                out.append(re.escape(ch))
-                idx += 1
-            else:
-                body = norm_pattern[idx + 1 : end]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                out.append("[" + body + "]")
-                idx = end + 1
+                raise GuardrailError(
+                    "[INVALID_INPUT] Unclosed character class '[' in .gdrive-sync-ignore glob.",
+                    error_code="INVALID_INPUT",
+                )
+            body = seg[idx + 1 : end]
+            negated = False
+            if body.startswith("!"):
+                negated = True
+                body = body[1:]
+            if not body:
+                raise GuardrailError(
+                    "[INVALID_INPUT] Empty character class '[]' in .gdrive-sync-ignore glob.",
+                    error_code="INVALID_INPUT",
+                )
+            chars: set[str] = set()
+            ranges: list[tuple[str, str]] = []
+            bidx = 0
+            blen = len(body)
+            while bidx < blen:
+                if bidx + 2 < blen and body[bidx + 1] == "-":
+                    lo, hi = body[bidx], body[bidx + 2]
+                    if ord(lo) > ord(hi):
+                        raise GuardrailError(
+                            f"[INVALID_INPUT] Reversed character range '[{lo}-{hi}]' in .gdrive-sync-ignore glob.",
+                            error_code="INVALID_INPUT",
+                        )
+                    ranges.append((lo, hi))
+                    bidx += 3
+                else:
+                    chars.add(body[bidx])
+                    bidx += 1
+            tokens.append(("CLASS", (negated, frozenset(chars), tuple(ranges))))
+            idx = end + 1
         else:
-            out.append(re.escape(ch))
+            tokens.append(("LIT", ch))
             idx += 1
-    out.append("$")
-    return re.compile("".join(out))
+    return tokens
+
+def _token_matches_char(token: _GlobToken, ch: str) -> bool:
+    kind, data = token
+    if kind == "ANY":
+        return True
+    if kind == "LIT":
+        return ch == data
+    if kind == "CLASS":
+        negated, chars, ranges = data  # type: ignore[misc]
+        hit = ch in chars
+        if not hit:
+            oc = ord(ch)
+            for lo, hi in ranges:
+                if ord(lo) <= oc <= ord(hi):
+                    hit = True
+                    break
+        return (not hit) if negated else hit
+    return False
+
+def _match_glob_segment(tokens: list[_GlobToken], text: str) -> bool:
+    """Two-pointer linear/polynomial single-segment matcher (zero regex backtracking)."""
+    ti = 0
+    ci = 0
+    star_ti = -1
+    star_ci = 0
+    tlen = len(tokens)
+    clen = len(text)
+    while ci < clen:
+        if ti < tlen and tokens[ti][0] == "STAR":
+            star_ti = ti
+            star_ci = ci
+            ti += 1
+        elif ti < tlen and _token_matches_char(tokens[ti], text[ci]):
+            ti += 1
+            ci += 1
+        elif star_ti != -1:
+            star_ci += 1
+            ci = star_ci
+            ti = star_ti + 1
+        else:
+            return False
+    while ti < tlen and tokens[ti][0] == "STAR":
+        ti += 1
+    return ti == tlen
+
+class _LinearGlobMatcher:
+    """Deterministic non-backtracking POSIX relative glob matcher supporting '*', '?', '**', and '[...]'."""
+
+    def __init__(self, pattern: str) -> None:
+        if len(pattern) > MAX_IGNORE_GLOB_LEN:
+            raise GuardrailError(
+                f"[INVALID_INPUT] Glob pattern exceeds maximum length ({MAX_IGNORE_GLOB_LEN}).",
+                error_code="INVALID_INPUT",
+            )
+        norm_pattern = _normalize_glob_doublestars(pattern)
+        if norm_pattern.count("**") > MAX_GLOB_DOUBLESTARS:
+            raise GuardrailError(
+                f"[INVALID_INPUT] Glob pattern exceeds maximum '**' count ({MAX_GLOB_DOUBLESTARS}).",
+                error_code="INVALID_INPUT",
+            )
+        self.pattern = norm_pattern
+        self._segments: list[list[_GlobToken] | None] = [
+            None if seg == "**" else _compile_glob_segment(seg)
+            for seg in norm_pattern.split("/")
+        ]
+
+    def fullmatch(self, text: str) -> bool:
+        path_segs = text.split("/")
+        n = len(path_segs)
+        dp = [False] * (n + 1)
+        dp[0] = True
+        for pseg in self._segments:
+            ndp = [False] * (n + 1)
+            if pseg is None:
+                ndp[0] = dp[0]
+                for j in range(1, n + 1):
+                    ndp[j] = dp[j] or ndp[j - 1]
+            else:
+                for j in range(1, n + 1):
+                    if dp[j - 1] and _match_glob_segment(pseg, path_segs[j - 1]):
+                        ndp[j] = True
+            dp = ndp
+        return dp[n]
 
 def load_ignore_rules(
     repo_root: Path | None,
     *,
     show_names: bool = False,
-) -> list[tuple[str, re.Pattern[str]]]:
+) -> list[tuple[str, _LinearGlobMatcher]]:
     """Load repo-root .gdrive-sync-ignore rules strictly from a regular non-symlink file.
 
     Syntax per non-empty, non-comment line (max 200 rules):
@@ -120,7 +216,7 @@ def load_ignore_rules(
             error_code="INVALID_INPUT",
         ) from exc
 
-    rules: list[tuple[str, re.Pattern[str]]] = []
+    rules: list[tuple[str, _LinearGlobMatcher]] = []
     for lineno, raw_line in enumerate(content.splitlines(), 1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -155,23 +251,20 @@ def load_ignore_rules(
                 f"[INVALID_INPUT] Invalid relative glob in .gdrive-sync-ignore on line {lineno}{hint}.",
                 error_code="INVALID_INPUT",
             )
-        try:
-            compiled = _posix_glob_to_regex(_normalize_glob_doublestars(raw_glob))
-        except GuardrailError:
-            raise
-        except re.error as exc:
+        if len(raw_glob) > MAX_IGNORE_GLOB_LEN:
             raise GuardrailError(
-                f"[INVALID_INPUT] Invalid glob pattern in .gdrive-sync-ignore on line {lineno}: "
-                f"{safe_log_str(str(exc))}",
+                f"[INVALID_INPUT] Glob pattern in .gdrive-sync-ignore on line {lineno} "
+                f"exceeds maximum length ({MAX_IGNORE_GLOB_LEN}).",
                 error_code="INVALID_INPUT",
-            ) from exc
+            )
+        compiled = _LinearGlobMatcher(raw_glob)
         rules.append((rule_name, compiled))
     return rules
 
 def match_ignore_rule(
     rule_name: str,
     candidates: Iterable[str],
-    rules: list[tuple[str, re.Pattern[str]]],
+    rules: list[tuple[str, _LinearGlobMatcher]],
 ) -> bool:
     """Return True if a content secret rule matches any candidate relative POSIX path."""
     if not rules:

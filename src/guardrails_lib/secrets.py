@@ -63,14 +63,29 @@ def is_valid_jwt_candidate(token: str) -> bool:
             return False
     return True
 
-_TEMPLATE_UPPER_RE = re.compile(r"^[A-Z][A-Z0-9_.-]{0,63}$")
+_TEMPLATE_UPPER_ALPHA_RE = re.compile(r"^[A-Z][A-Z_]{1,63}$")
+_TEMPLATE_UPPER_MIXED_RE = re.compile(r"^[A-Z][A-Z0-9_.-]{1,63}$")
 _TEMPLATE_LOWER_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_TEMPLATE_VERSION_SEG_RE = re.compile(r"^v[0-9]{1,2}$")
 _TEMPLATE_EXTRA_LOWER_WORDS = frozenset({
     "get", "set", "read", "fetch", "load", "env", "var", "db", "app",
     "service", "svc", "host", "port", "user", "username", "pw", "id",
     "name", "url", "uri", "cert", "region", "org", "repo", "project",
     "account", "default", "config", "cfg",
 })
+_TEMPLATE_UPPER_ENV_WORDS = (
+    PLACEHOLDER_ALLOWED_WORDS
+    | _TEMPLATE_EXTRA_LOWER_WORDS
+    | frozenset({
+        "oauth", "oauth2", "oidc", "jwt", "saml", "tls", "ssl", "ssh",
+        "gpg", "pgp", "hmac", "kms", "s3", "ec2", "iam", "gcp", "aws",
+        "azure", "github", "gitlab", "prod", "staging", "stage", "dev",
+        "local", "ci", "cd", "primary", "secondary", "read", "write",
+        "admin", "bot", "refresh", "signing", "encrypt", "encryption",
+        "webhook", "session", "bearer", "basic", "public", "master",
+        "root", "pass", "pat",
+    })
+)
 
 def _is_placeholder_word_phrase(val: str) -> bool:
     if REPEATED_MASK_RE.fullmatch(val):
@@ -94,8 +109,23 @@ def _is_template_wrapped(val: str) -> bool:
         inner = val[2:-1]
     if inner is None or not inner:
         return False
-    if _TEMPLATE_UPPER_RE.fullmatch(inner):
+    if _TEMPLATE_UPPER_ALPHA_RE.fullmatch(inner):
         return True
+    if _TEMPLATE_UPPER_MIXED_RE.fullmatch(inner):
+        if _is_placeholder_word_phrase(inner):
+            return True
+        tokens = [tok for tok in re.split(r"[_.\-]+", inner.lower()) if tok]
+        has_rand_seg = any(
+            len(tok) >= 12 and any(ch.isalpha() for ch in tok) and any(ch.isdigit() for ch in tok)
+            for tok in tokens
+        )
+        if (
+            not has_rand_seg
+            and len(tokens) >= 2
+            and all(tok in _TEMPLATE_UPPER_ENV_WORDS or _TEMPLATE_VERSION_SEG_RE.fullmatch(tok) for tok in tokens)
+        ):
+            return True
+        return False
     if _TEMPLATE_LOWER_RE.fullmatch(inner):
         tokens = [tok for tok in re.split(r"[_.\-]+", inner) if tok]
         if tokens and all(
@@ -206,7 +236,15 @@ def scan_text_for_hits(
         and GENERIC_KEY_SEP_RE.search(normalized)
     ):
         for m in GENERIC_ASSIGNMENT_RE.finditer(normalized):
-            if is_high_signal_secret_value(m.group(1)):
+            cand = m.group(1)
+            end = m.end(1)
+            for opener, closer in (("${", "}"), ("{{", "}}"), ("$(", ")")):
+                if cand.startswith(opener) and normalized.startswith(closer, end):
+                    after = end + len(closer)
+                    if after == len(normalized) or normalized[after] in " \t\r\n\"'`,;":
+                        cand = cand + closer
+                    break
+            if is_high_signal_secret_value(cand):
                 hits.append("GENERIC_SECRET_ASSIGNMENT")
                 break
 

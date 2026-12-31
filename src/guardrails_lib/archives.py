@@ -239,10 +239,23 @@ def safe_extract_zip(
                 written = 0
                 first_magic = b""
                 try:
-                    with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    try:
+                        raw_src = zf.open(info, "r")
+                    except OSError as exc:
+                        raise GuardrailError(
+                            f"Blocked invalid/corrupt zip member stream: {zip_disp} -> {member_disp}",
+                            error_code="CORRUPT_ZIP",
+                        ) from exc
+                    with raw_src as src, open(target, "wb") as dst:
                         while True:
                             check_deadline(deadline)
-                            buf = src.read(STREAM_CHUNK)
+                            try:
+                                buf = src.read(STREAM_CHUNK)
+                            except OSError as exc:
+                                raise GuardrailError(
+                                    f"Blocked invalid/corrupt zip member stream: {zip_disp} -> {member_disp}",
+                                    error_code="CORRUPT_ZIP",
+                                ) from exc
                             if not buf:
                                 break
                             if len(first_magic) < 8:

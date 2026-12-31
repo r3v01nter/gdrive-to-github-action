@@ -202,6 +202,7 @@ def is_zip_like_fileobj(fh: IO[bytes], *, deadline: float | None = None) -> bool
         fh.seek(0)
         if fh.read(4).startswith(ZIP_MAGICS):
             return True
+        check_deadline(deadline)
         try:
             fh.seek(0)
             if zipfile.is_zipfile(fh):
@@ -229,7 +230,11 @@ def is_zip_like_fileobj(fh: IO[bytes], *, deadline: float | None = None) -> bool
 
             # Check every EOCD candidate at any offset (handles >64 KiB trailing padding).
             s_idx = 0
+            eocd_iters = 0
             while True:
+                eocd_iters += 1
+                if eocd_iters % 256 == 0:
+                    check_deadline(deadline)
                 pos = buf.find(b"PK\x05\x06", s_idx)
                 if pos == -1:
                     break
@@ -253,7 +258,11 @@ def is_zip_like_fileobj(fh: IO[bytes], *, deadline: float | None = None) -> bool
             # Also detect corrupted/EOCD-less ZIPs containing both plausible local and CD headers.
             if not has_local:
                 l_idx = 0
+                lfh_iters = 0
                 while True:
+                    lfh_iters += 1
+                    if lfh_iters % 256 == 0:
+                        check_deadline(deadline)
                     pos = buf.find(b"PK\x03\x04", l_idx)
                     if pos == -1:
                         break
@@ -265,7 +274,11 @@ def is_zip_like_fileobj(fh: IO[bytes], *, deadline: float | None = None) -> bool
 
             if not has_cd:
                 c_idx = 0
+                cd_iters = 0
                 while True:
+                    cd_iters += 1
+                    if cd_iters % 256 == 0:
+                        check_deadline(deadline)
                     pos = buf.find(b"PK\x01\x02", c_idx)
                     if pos == -1:
                         break

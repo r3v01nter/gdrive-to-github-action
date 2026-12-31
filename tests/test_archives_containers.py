@@ -1072,6 +1072,249 @@ class ArchivesContainersTestSuite(GuardrailsTestBase):
         self.assertEqual(ctx_cs.exception.error_code, "SECRET_DETECTED")
         self.assertNotIn(FAKE_GH, str(ctx_cs.exception))
 
+    def test_tar_sparse_pax_and_gnu_blocked_and_total_pax_record_cap(self):
+        def _build_pax_record(key: str, val: bytes) -> bytes:
+            body = key.encode("utf-8") + b"=" + val + b"\n"
+            rec_len = len(body) + len(str(len(body))) + 1
+            while True:
+                cand = f"{rec_len} ".encode("ascii") + body
+                if len(cand) == rec_len:
+                    return cand
+                rec_len = len(cand)
+
+        def _make_raw_tar_gz(headers: list[tuple[tarfile.TarInfo, bytes]]) -> bytes:
+            bio = io.BytesIO()
+            with tarfile.open(fileobj=bio, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+                for info, payload in headers:
+                    buf = info.tobuf(format=tarfile.USTAR_FORMAT)
+                    tf.fileobj.write(buf)
+                    if payload:
+                        tf.fileobj.write(payload)
+                        pad = (-len(payload)) % 512
+                        if pad:
+                            tf.fileobj.write(b"\x00" * pad)
+                tf.fileobj.write(b"\x00" * 1024)
+            return gzip.compress(bio.getvalue(), compresslevel=9)
+
+        # 1) ~50 KB-class gzip-compressed PAX GNU.sparse 1.0 (100,000-chunk map) -> <1.0s UNSUPPORTED_ARCHIVE
+        sparse_pax = (
+            _build_pax_record("GNU.sparse.major", b"1")
+            + _build_pax_record("GNU.sparse.minor", b"0")
+            + _build_pax_record("GNU.sparse.name", b"sparse.bin")
+            + _build_pax_record("GNU.sparse.realsize", b"1000000000")
+        )
+        sparse_map = b"100000\n" + (b"0\n1\n" * 100000)
+        pax_ti = tarfile.TarInfo("PaxHeaders.0/sparse.bin")
+        pax_ti.type = tarfile.XHDTYPE
+        pax_ti.size = len(sparse_pax)
+        file_ti = tarfile.TarInfo("sparse.bin")
+        file_ti.size = len(sparse_map)
+        sparse_tgz = _make_raw_tar_gz([(pax_ti, sparse_pax), (file_ti, sparse_map)])
+
+        def setup_sparse_bomb(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "sparse_bomb.tar.gz").write_bytes(sparse_tgz)
+
+        t0 = time.monotonic()
+        with self.assertRaises(guardrails.GuardrailError) as ctx_sb:
+            res_sb = self._run_case(setup_sparse_bomb)
+            self.fail(f"Expected UNSUPPORTED_ARCHIVE, got {res_sb}")
+        elapsed_sb = time.monotonic() - t0
+        self.assertEqual(ctx_sb.exception.error_code, "UNSUPPORTED_ARCHIVE")
+        self.assertLess(elapsed_sb, 1.0)
+
+        # 2) PAX sparse with malformed map ("notanumber\n") -> UNSUPPORTED_ARCHIVE (not INVALID_INPUT)
+        malformed_map = b"notanumber\n"
+        file_bad = tarfile.TarInfo("sparse.bin")
+        file_bad.size = len(malformed_map)
+        bad_sparse_tgz = _make_raw_tar_gz([(pax_ti, sparse_pax), (file_bad, malformed_map)])
+
+        def setup_sparse_bad(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "sparse_bad.tar.gz").write_bytes(bad_sparse_tgz)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_sm:
+            self._run_case(setup_sparse_bad)
+        self.assertEqual(ctx_sm.exception.error_code, "UNSUPPORTED_ARCHIVE")
+
+        # 3) Legacy GNU sparse (type 'S') -> UNSUPPORTED_ARCHIVE
+        gnu_sparse_ti = tarfile.TarInfo("old_sparse.bin")
+        gnu_sparse_ti.type = tarfile.GNUTYPE_SPARSE
+        gnu_sparse_ti.size = 0
+        gnu_sparse_tgz = _make_raw_tar_gz([(gnu_sparse_ti, b"")])
+
+        def setup_gnu_sparse(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "old_sparse.tar.gz").write_bytes(gnu_sparse_tgz)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_gs:
+            self._run_case(setup_gnu_sparse)
+        self.assertEqual(ctx_gs.exception.error_code, "UNSUPPORTED_ARCHIVE")
+
+        # 4) Multiple PAX headers totaling > MAX_TAR_TOTAL_PAX_RECORDS (4096) -> SIZE_CEILING_EXCEEDED
+        chunk_1000 = b"5 a=\n" * 1000
+        headers_many: list[tuple[tarfile.TarInfo, bytes]] = []
+        for idx in range(5):
+            pt = tarfile.TarInfo(f"PaxHeaders.0/f{idx}")
+            pt.type = tarfile.XHDTYPE
+            pt.size = len(chunk_1000)
+            headers_many.append((pt, chunk_1000))
+            ft = tarfile.TarInfo(f"f{idx}.txt")
+            ft.size = 2
+            headers_many.append((ft, b"ok"))
+        many_pax_tgz = _make_raw_tar_gz(headers_many)
+
+        def setup_many_pax(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "many_pax.tar.gz").write_bytes(many_pax_tgz)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_mp:
+            self._run_case(setup_many_pax)
+        self.assertEqual(ctx_mp.exception.error_code, "SIZE_CEILING_EXCEEDED")
+
+    def test_xz_truncated_empty_and_truncated_concat_fail_closed(self):
+        s1 = lzma.compress(b"first clean payload\n")
+        s2 = lzma.compress(f"tok={FAKE_GH}\n".encode())
+
+        # Truncated single stream, 0-byte .xz, truncated+secret concat, and trailing non-zero garbage -> CORRUPT_ZIP
+        bad_cases = {
+            "trunc_single.xz": s1[:-10],
+            "empty.xz": b"",
+            "trunc_concat.xz": s1[:-24] + s2,
+            "trailing_garbage.xz": s1 + b"\x00\x00\x00\x00BAD!",
+        }
+        for fname, blob in bad_cases.items():
+            with self.subTest(xz_case=fname):
+                def setup_bad_xz(raw: pathlib.Path, target: pathlib.Path, fn: str = fname, d: bytes = blob) -> None:
+                    (raw / fn).write_bytes(d)
+
+                with self.assertRaises(guardrails.GuardrailError) as ctx:
+                    self._run_case(setup_bad_xz)
+                self.assertEqual(ctx.exception.error_code, "CORRUPT_ZIP")
+
+        # Valid single stream and multi-stream concat with zero padding between streams pass cleanly
+        padded_concat = lzma.compress(b"part one\n") + (b"\x00" * 8) + lzma.compress(b"part two\n")
+
+        def setup_good_xz(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "single_ok.xz").write_bytes(s1)
+            (raw / "concat_pad_ok.xz").write_bytes(padded_concat)
+
+        self.assertEqual(self._run_case(setup_good_xz).staged_count, 2)
+
+    def test_private_repo_nested_uncompressed_tar_inside_bz2_and_xz(self):
+        def _make_tar(entries: dict[str, bytes], mode: str = "w") -> bytes:
+            bio = io.BytesIO()
+            with tarfile.open(fileobj=bio, mode=mode) as tf:
+                for name, data in entries.items():
+                    ti = tarfile.TarInfo(name=name)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+            return bio.getvalue()
+
+        clean_inner_tar = _make_tar({"hello.txt": b"clean inner\n"})
+        secret_inner_tar = _make_tar({"leak.txt": f"tok={FAKE_GH}\n".encode()})
+
+        clean_cases = {
+            "outer.tar.bz2": _make_tar({"nested/inner.tar": clean_inner_tar}, mode="w:bz2"),
+            "outer.tar.xz": _make_tar({"nested/inner.tar": clean_inner_tar}, mode="w:xz"),
+            "single.bz2": bz2.compress(clean_inner_tar),
+            "single.xz": lzma.compress(clean_inner_tar),
+        }
+        secret_cases = {
+            "outer.tar.bz2": _make_tar({"nested/inner.tar": secret_inner_tar}, mode="w:bz2"),
+            "outer.tar.xz": _make_tar({"nested/inner.tar": secret_inner_tar}, mode="w:xz"),
+            "single.bz2": bz2.compress(secret_inner_tar),
+            "single.xz": lzma.compress(secret_inner_tar),
+        }
+
+        for flag_label, kwargs in (
+            ("private", {"is_private_repo": True}),
+            ("debug", {"debug_listing": True}),
+        ):
+            for fname, blob in clean_cases.items():
+                with self.subTest(mode=flag_label, clean=fname):
+                    def setup_c(raw: pathlib.Path, target: pathlib.Path, fn: str = fname, d: bytes = blob) -> None:
+                        (raw / fn).write_bytes(d)
+
+                    self.assertEqual(self._run_case(setup_c, **kwargs).staged_count, 1)
+
+            for fname, blob in secret_cases.items():
+                with self.subTest(mode=flag_label, secret=fname):
+                    def setup_s(raw: pathlib.Path, target: pathlib.Path, fn: str = fname, d: bytes = blob) -> None:
+                        (raw / fn).write_bytes(d)
+
+                    with self.assertRaises(guardrails.GuardrailError) as ctx:
+                        self._run_case(setup_s, **kwargs)
+                    self.assertEqual(ctx.exception.error_code, "SECRET_DETECTED")
+                    self.assertNotIn(FAKE_GH, str(ctx.exception))
+
+    def test_office_zip_corrupt_bzip2_member_and_direct_gzip_header_scan(self):
+        from guardrails_lib.container_scan import _scan_tar_or_gzip_fileobj
+        from guardrails_lib.zip_preflight import ScanBudget
+
+        # Corrupt bzip2 (method 12) .docx -> CORRUPT_ZIP (not GUARDRAIL_BLOCKED)
+        fn = b"word/document.xml"
+        bad_bz2 = b"BZh9NOTVALIDDATA"
+        crc = zlib.crc32(bad_bz2) & 0xFFFFFFFF
+        local_hdr = struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50, 46, 0x800, 12, 0, 0, crc, len(bad_bz2), 32, len(fn), 0,
+        ) + fn + bad_bz2
+        cd_hdr = struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, 46, 46, 0x800, 12, 0, 0, crc, len(bad_bz2), 32,
+            len(fn), 0, 0, 0, 0, 0, 0,
+        ) + fn
+        eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(cd_hdr), len(local_hdr), 0)
+        bad_docx = local_hdr + cd_hdr + eocd
+
+        def setup_bad_bz2_docx(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "bad_bz2.docx").write_bytes(bad_docx)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_bz:
+            self._run_case(setup_bad_bz2_docx)
+        self.assertEqual(ctx_bz.exception.error_code, "CORRUPT_ZIP")
+
+        # Direct _scan_tar_or_gzip_fileobj() call catches secrets in FNAME, FCOMMENT, and FEXTRA
+        secret_bytes = ("tok=" + FAKE_GH).encode("utf-8")
+
+        def _build_gz(
+            *,
+            fextra: bytes | None = None,
+            fname: bytes | None = None,
+            fcomment: bytes | None = None,
+        ) -> bytes:
+            flg = 0
+            opt = bytearray()
+            if fextra is not None:
+                flg |= 0x04
+                opt += struct.pack("<H", len(fextra)) + fextra
+            if fname is not None:
+                flg |= 0x08
+                opt += fname + b"\x00"
+            if fcomment is not None:
+                flg |= 0x10
+                opt += fcomment + b"\x00"
+            hdr = struct.pack("<BBBBIbb", 0x1F, 0x8B, 8, flg, 0, 0, 3) + bytes(opt)
+            comp = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=-zlib.MAX_WBITS)
+            body = comp.compress(b"clean body\n") + comp.flush()
+            trailer = struct.pack("<II", zlib.crc32(b"clean body\n") & 0xFFFFFFFF, len(b"clean body\n"))
+            return hdr + body + trailer
+
+        for field_name, gz_blob in (
+            ("FNAME", _build_gz(fname=secret_bytes)),
+            ("FCOMMENT", _build_gz(fcomment=secret_bytes)),
+            ("FEXTRA", _build_gz(fextra=secret_bytes)),
+        ):
+            with self.subTest(direct_gz_header=field_name):
+                budget = ScanBudget(max_bytes=1024 * 1024, max_entries=100, deadline=None)
+                hits = _scan_tar_or_gzip_fileobj(
+                    io.BytesIO(gz_blob),
+                    "direct.gz",
+                    is_tar=False,
+                    compression="gz",
+                    depth=1,
+                    max_single_bytes=1024 * 1024,
+                    budget=budget,
+                )
+                self.assertIn("GITHUB_TOKEN", hits)
+
 
 if __name__ == "__main__":
     unittest.main()

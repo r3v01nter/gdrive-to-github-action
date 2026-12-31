@@ -760,6 +760,29 @@ class ArchivesZipTestSuite(GuardrailsTestBase):
             self._run_case(setup_lzma_zip)
         self.assertEqual(ctx_lz.exception.error_code, "CORRUPT_ZIP")
 
+    def test_zip_corrupt_bzip2_member_maps_to_corrupt_zip(self):
+        fn = b"note.txt"
+        bad_bz2 = b"BZh9NOTVALIDDATA"
+        crc = zlib.crc32(bad_bz2) & 0xFFFFFFFF
+        local_hdr = struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50, 46, 0x800, 12, 0, 0, crc, len(bad_bz2), 32, len(fn), 0,
+        ) + fn + bad_bz2
+        cd_hdr = struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, 46, 46, 0x800, 12, 0, 0, crc, len(bad_bz2), 32,
+            len(fn), 0, 0, 0, 0, 0, 0,
+        ) + fn
+        eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(cd_hdr), len(local_hdr), 0)
+        bad_zip = local_hdr + cd_hdr + eocd
+
+        def setup_bad_bz2_zip(raw: pathlib.Path, target: pathlib.Path) -> None:
+            (raw / "corrupt_bzip2.zip").write_bytes(bad_zip)
+
+        with self.assertRaises(guardrails.GuardrailError) as ctx_bz:
+            self._run_case(setup_bad_bz2_zip)
+        self.assertEqual(ctx_bz.exception.error_code, "CORRUPT_ZIP")
+
 
 if __name__ == "__main__":
     unittest.main()

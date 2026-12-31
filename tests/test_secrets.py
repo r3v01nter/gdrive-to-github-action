@@ -877,6 +877,95 @@ class SecretsTestSuite(GuardrailsTestBase):
                 load_ignore_rules(repo)
             self.assertEqual(ctx.exception.error_code, "INVALID_INPUT")
 
+    def test_uppercase_high_entropy_templates_blocked_and_env_names_allowed(self):
+        upper_secret = "Q7M2Z9K4P8X3R6W1N5V0B2H7C9D4F8J3L6T1Y5U"
+        blocked_cases = (
+            f"api_key=<{upper_secret}>",
+            f"api_key=${{{upper_secret}}}",
+            f"password={{{{{upper_secret}}}}}",
+            f"token=$({upper_secret})",
+            f"https://service:<{upper_secret}>@example.invalid/",
+            "api_key=${TOKEN_Q7M2Z9K4P8X3R6W1}",
+            "api_key=${OAUTH2_CLIENT_SECRET}ExtraReal99!",
+        )
+        for line in blocked_cases:
+            with self.subTest(blocked=line[:24]):
+                hits: list[str] = []
+                guardrails.scan_text_for_hits(line, hits)
+                self.assertTrue(hits, f"expected secret hit for {line!r}")
+
+        allowed_cases = (
+            "api_key=<PAT>",
+            "api_key=<YOUR_API_KEY_HERE>",
+            "password=${DB_PASSWORD}",
+            "secret_key={{MY_CREDENTIAL}}",
+            "password={{PASSWORD_LONG}}",
+            "client_secret=${OAUTH2_CLIENT_SECRET}",
+            "token=$(get_secret_token)",
+            "https://user:<password>@api.example.com/v1",
+        )
+        for line in allowed_cases:
+            with self.subTest(allowed=line[:28]):
+                hits = []
+                guardrails.scan_text_for_hits(line, hits)
+                self.assertEqual(hits, [], f"unexpected false positive for {line!r}: {hits}")
+
+    def test_ignore_glob_linear_redos_length_and_char_class_validation(self):
+        import time
+
+        from guardrails_lib.paths import load_ignore_rules
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+
+            # 1) Malicious chained single-'*' glob completes in < 50 ms without backtracking
+            evil_glob = "*a" * 14 + "b"
+            (repo / ".gdrive-sync-ignore").write_text(
+                f"secret:GENERIC_SECRET_ASSIGNMENT:{evil_glob}\n",
+                encoding="utf-8",
+            )
+            rules = load_ignore_rules(repo)
+            t0 = time.monotonic()
+            matched = rules[0][1].fullmatch("a" * 56 + "c")
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            self.assertFalse(matched)
+            self.assertLess(elapsed_ms, 50.0)
+
+            # 2) > 256-char glob, reversed range [z-a], unclosed '[', and empty '[]' -> INVALID_INPUT
+            for bad_glob in (
+                "a" * 257,
+                "docs/[z-a].md",
+                "docs/[abc.md",
+                "docs/[].md",
+                "docs/[!].md",
+            ):
+                with self.subTest(bad_glob=bad_glob[:24]):
+                    (repo / ".gdrive-sync-ignore").write_text(
+                        f"secret:GENERIC_SECRET_ASSIGNMENT:{bad_glob}\n",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(guardrails.GuardrailError) as ctx_bad:
+                        load_ignore_rules(repo)
+                    self.assertEqual(ctx_bad.exception.error_code, "INVALID_INPUT")
+
+            # 3) Positive/negative checks for '*', '**', '?', and '[!a-z]'
+            (repo / ".gdrive-sync-ignore").write_text(
+                "\n".join([
+                    "secret:GENERIC_SECRET_ASSIGNMENT:docs/*.md",
+                    "secret:GENERIC_SECRET_ASSIGNMENT:src/**/test_?.py",
+                    "secret:GENERIC_SECRET_ASSIGNMENT:cfg/[!a-z].yml",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            rlist = load_ignore_rules(repo)
+            self.assertTrue(rlist[0][1].fullmatch("docs/a.md"))
+            self.assertFalse(rlist[0][1].fullmatch("docs/sub/a.md"))
+            self.assertTrue(rlist[1][1].fullmatch("src/test_1.py"))
+            self.assertTrue(rlist[1][1].fullmatch("src/a/b/test_x.py"))
+            self.assertFalse(rlist[1][1].fullmatch("src/a/test_12.py"))
+            self.assertTrue(rlist[2][1].fullmatch("cfg/1.yml"))
+            self.assertFalse(rlist[2][1].fullmatch("cfg/a.yml"))
+
 
 if __name__ == "__main__":
     unittest.main()
