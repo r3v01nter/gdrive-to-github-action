@@ -28,8 +28,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    # Pre-release placeholder — pin to the published v1.4.1 release commit's full 40-char SHA after release.
-    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@v1.4.1
+    # Pinned to the published v1.4.1 release commit SHA (internally pins action.yml/src/ to frozen SHA 8b7d1460259564b542921ebc95f5529705f98df2).
+    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@0f24ff06174542f663d0ecaadb567ed42727f36e # v1.4.1
     with:
       target_subdir: "inbox/mobile"
       push_mode: "pr"
