@@ -2,6 +2,9 @@
 set -euo pipefail
 
 # End-to-end tests invoking the real src/deliver.sh against temporary bare Git remotes.
+# Clear ambient GITHUB_REPOSITORY so offline gh stubs deterministically test fallback mode
+# unless a case explicitly sets GITHUB_REPOSITORY (e.g. case 25c).
+unset GITHUB_REPOSITORY
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DELIVER_SH="${REPO_ROOT}/src/deliver.sh"
