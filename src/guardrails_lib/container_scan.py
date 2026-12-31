@@ -15,7 +15,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
-from typing import IO
+from typing import IO, cast
 
 from .constants import (
     BIN_CHUNK_OVERLAP,
@@ -1011,7 +1011,7 @@ def _scan_tar_or_gzip_fileobj(
             with _open_decompressed_stream(fh, detected_comp) as raw_stream:
                 budgeted = _BudgetedStream(raw_stream, rel_disp, budget)
                 # Sequential streaming mode ensures oversized PAX/GNU headers consume ScanBudget immediately.
-                with tarfile.open(fileobj=budgeted, mode="r|") as tf:
+                with tarfile.open(fileobj=cast(IO[bytes], budgeted), mode="r|") as tf:
                     for member in tf:
                         check_deadline(budget.deadline)
                         budget.consume_entry(rel_disp)
