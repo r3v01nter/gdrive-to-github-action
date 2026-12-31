@@ -217,10 +217,10 @@ jobs:
 
       # Cross-repo workflow_call runs inside the caller's checkout where `./` points to the caller repo,
       # so invoke this repository's root composite Action directly.
-      # Pinned to the frozen v1.4.0 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.0).
+      # Pinned to the frozen v1.4.1 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.1).
       - name: Dry-run Google Drive sync
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@f19fc9998f8ab647abe2d7aa9ea51a8faeb37437 # v1.4.0
+        uses: r3v01nter/gdrive-to-github-action@8b7d1460259564b542921ebc95f5529705f98df2 # v1.4.1
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -281,10 +281,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.GH_TOKEN || github.token }}
 
-      # Pinned to the frozen v1.4.0 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.0).
+      # Pinned to the frozen v1.4.1 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.1).
       - name: Sync Google Drive folder
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@f19fc9998f8ab647abe2d7aa9ea51a8faeb37437 # v1.4.0
+        uses: r3v01nter/gdrive-to-github-action@8b7d1460259564b542921ebc95f5529705f98df2 # v1.4.1
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -346,10 +346,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.GH_TOKEN || github.token }}
 
-      # Pinned to the frozen v1.4.0 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.0).
+      # Pinned to the frozen v1.4.1 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.1).
       - name: Sync Google Drive folder
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@f19fc9998f8ab647abe2d7aa9ea51a8faeb37437 # v1.4.0
+        uses: r3v01nter/gdrive-to-github-action@8b7d1460259564b542921ebc95f5529705f98df2 # v1.4.1
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}

@@ -37,8 +37,8 @@ jobs:
 
       - name: Sync Shared Drive folder without JSON keys
         id: gdrive
-        # Pinned to the frozen v1.4.0 full 40-char commit SHA (immutable supply chain).
-        uses: r3v01nter/gdrive-to-github-action@f19fc9998f8ab647abe2d7aa9ea51a8faeb37437 # v1.4.0
+        # Pinned to the frozen v1.4.1 full 40-char commit SHA (immutable supply chain).
+        uses: r3v01nter/gdrive-to-github-action@8b7d1460259564b542921ebc95f5529705f98df2 # v1.4.1
         with:
           gdrive_access_token: ${{ steps.gcp_auth.outputs.access_token }}
           gdrive_folder_id: ${{ secrets.GDRIVE_FOLDER_ID }}

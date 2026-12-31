@@ -37,8 +37,8 @@ permissions:
 
 jobs:
   sync:
-    # Pinned to the published v1.4.0 release commit's full 40-char SHA (immutable supply chain).
-    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@007d5ad186bb2572a886f7d480209197bb636a62 # v1.4.0
+    # Pre-release placeholder — pin to the published v1.4.1 release commit's full 40-char SHA after release.
+    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@v1.4.1
     with:
       target_subdir: ${{ inputs.target_subdir }}
       export_google_docs: ${{ inputs.export_google_docs }}

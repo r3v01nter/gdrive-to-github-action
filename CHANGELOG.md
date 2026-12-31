@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-31
+
+### Security
+- **Fork PR hijack prevention** (`src/deliver_lib/pr.sh`): restricts `gh pr list` lookup to `--limit 100 --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // ""'` so external fork PRs sharing a branch name can never be hijacked or edited.
+- **`bzip2` / `xz` recursive scanning & `zstd` blocking** (`src/guardrails_lib/constants.py`, `encoding.py`, `container_scan.py`, `scanner.py`): adds strict `is_bzip2_archive()`, `is_xz_archive()`, `is_zstd_archive()`, and `is_zstd_suffix()` helpers using Python stdlib `bz2`/`lzma` (zero third-party runtime deps). Routes `.bz2`/`.xz` (including renamed archives and nested container members) through the global `ScanBudget`, `max_single_bytes`, and `MAX_CONTAINER_DEPTH=3`, preserving `SECRET_DETECTED` priority over `CORRUPT_ZIP` on fake magics. Fails closed with `UNSUPPORTED_ARCHIVE` on offset-0 Zstd magic or `.zst`/`.zstd`/`.tar.zst` suffixes without scanning arbitrary offsets.
+- **`RUNNER_TOOL_CACHE` pre-execution binary SHA-256 verification** (`src/pull.sh`): pins verified `rclone v1.76.1` binary hashes (`RCLONE_BIN_SHA256_AMD64` / `RCLONE_BIN_SHA256_ARM64`), verifies cached binary SHA-256 **before** executing `version` or reusing, and verifies extracted binaries after unzip; discards tampered caches without execution and refreshes from the verified release archive.
+- **Whole-value template placeholder tightening** (`src/guardrails_lib/secrets.py`): introduces `_is_template_wrapped()` so real secrets containing `<`, `>`, or mid-value `${` are no longer exempted as placeholders in `is_placeholder_value()` or `is_high_signal_url_basic_auth()`, while whole-value templates (`<PAT>`, `${DB_PASSWORD}`, `{{MY_CREDENTIAL}}`, `$(...)`) continue to pass.
+- **Streaming `tar` real-time `ScanBudget` wrapper against PAX header OOM** (`src/guardrails_lib/container_scan.py`): adds 64 KiB-chunked `_BudgetedStream` wrapping `gzip`/`bzip2`/`xz`/raw tar streams opened sequentially via `mode="r|"`, charging headers, GNU longnames, and oversized PAX `'x'`/`'g'` headers against `ScanBudget` and `deadline` immediately (`charge_budget=False` on member spooling prevents double-charging).
+
+### Added
+- **Mobile/AI onboarding & upstream `rclone` watcher (PR #5)** (`llms.txt`, `docs/AI_MOBILE_GUIDE.md`, `examples/caller-mobile-auto.yml`, `.github/workflows/check-rclone-update.yml`, `SECURITY.md`, `README.md`): adds concise single-file AI context card (`llms.txt`), 3-step mobile workflow guide with EN/ZH 4-line copy-paste prompt cards, scheduled batch-PR template (`sync/mobile-inbox`) with optional read-only `ai_advisory_review` job (no `pull_request_target`, no PAT), weekly Monday 05:15 UTC upstream `rclone` update watcher, explicit **Untrusted Data Plane vs Instruction Plane** policy, and `rclone v1.76.1` CVE verification notes (`CVE-2026-88046`, `CVE-2026-88013`, `CVE-2026-134349`, `CVE-2026-41176`).
+
+### Changed
+- **Ops follow-ups & test expansion (PR #6)**: guards `ai_advisory_review` in `examples/caller-mobile-auto.yml` on `needs.sync.outputs.has_changes == 'true'`, attaches `Authorization: Bearer` when `GH_TOKEN` is set in `.github/workflows/check-rclone-update.yml` (and reminds updating `RCLONE_BIN_SHA256_*`), and expands test coverage to 73 Python tests (77% line coverage under `unittest`) plus Shell regression PoCs for fork PR hijacking and tampered `RUNNER_TOOL_CACHE` rejection.
+- **SHA-Pinned Runtime & Caller Defaults**: pinned `.github/workflows/sync-reusable.yml` (3 jobs), `README.md` Quick Start (2 snippets), `examples/caller-action.yml`, `examples/caller-action-wif.yml`, `examples/caller-multi-folder.yml` (2 jobs), `llms.txt` (Composite Action ref), and `.github/ISSUE_TEMPLATE/bug_report.yml` to the frozen `v1.4.1` runtime commit `8b7d1460259564b542921ebc95f5529705f98df2` (`action.yml` and `src/` are byte-for-byte identical to `v1.4.1`; verified by `main` dual-arch CI Run #52914881269 and OpenSSF Scorecard Run #52914881373). `examples/caller-reusable.yml`, `examples/caller-mobile-auto.yml`, and the reusable-workflow line in `llms.txt` remain pre-release `@v1.4.1` placeholders to be pinned after publication.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added
