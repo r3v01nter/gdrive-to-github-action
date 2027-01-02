@@ -1423,17 +1423,20 @@ EOF
 chmod +x "${FAKE_LBL_BIN}/gh"
 
 OUT_LBL="${CASE_DRY}/out_lbl.txt"
+SUM_LBL="${CASE_DRY}/sum_lbl.md"
 : > "${OUT_LBL}"
+: > "${SUM_LBL}"
 LBL_OUT="$(
   cd "${CASE_DRY}/work"
   env PATH="${FAKE_LBL_BIN}:${PATH}" GH_TOKEN="stub-token-for-test" \
     PR_HEAD="sync/gdrive" PR_BASE="main" PR_COMMIT="abc1234" \
     CUSTOM_PR_TITLE="chore(sync): custom Drive update" \
     PR_LABELS='["sync","missing-lbl"]' \
-    CLEAN_SUBDIR="inbox/gdrive" GITHUB_OUTPUT="${OUT_LBL}" \
+    CLEAN_SUBDIR="inbox/gdrive" GITHUB_OUTPUT="${OUT_LBL}" GITHUB_STEP_SUMMARY="${SUM_LBL}" \
     bash "${DELIVER_SH}" --open-pr 2>&1
 )"
 [ "$(get_out "${OUT_LBL}" pr_url)" = "https://github.com/example/repo/pull/105" ]
+grep -q '| PR labels | 1 applied, 1 failed |' "${SUM_LBL}"
 grep -q -- '--title=chore(sync): custom Drive update' "${LBL_LOG}"
 grep -q -- '--add-label=sync' "${LBL_LOG}"
 grep -q -- '--add-label=missing-lbl' "${LBL_LOG}"

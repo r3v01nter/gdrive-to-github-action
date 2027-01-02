@@ -208,9 +208,15 @@ open_pr() {
         echo ""
         echo "| Metric | Value |"
         echo "| :--- | :--- |"
-        [ -n "${PR_LABELS:-}" ] && echo "| PR labels | ${lbl_applied} applied, ${lbl_failed} failed |"
-        [ -n "${PR_ASSIGNEES:-}" ] && echo "| PR assignees | ${ass_applied} applied, ${ass_failed} failed |"
-        [ -n "${PR_REVIEWERS:-}" ] && echo "| PR reviewers | ${rev_applied} applied, ${rev_failed} failed |"
+        if [ -n "${PR_LABELS:-}" ]; then
+          echo "| PR labels | ${lbl_applied} applied, ${lbl_failed} failed |"
+        fi
+        if [ -n "${PR_ASSIGNEES:-}" ]; then
+          echo "| PR assignees | ${ass_applied} applied, ${ass_failed} failed |"
+        fi
+        if [ -n "${PR_REVIEWERS:-}" ]; then
+          echo "| PR reviewers | ${rev_applied} applied, ${rev_failed} failed |"
+        fi
       fi
     } >> "${GITHUB_STEP_SUMMARY}"
   fi
