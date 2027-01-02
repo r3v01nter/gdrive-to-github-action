@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2027-01-02
+
+### Added
+Major UX, PR collaboration, release tooling, and AI-first English documentation upgrade (PR #15; zero new third-party runtime dependencies, 100% backwards-compatible with `v1.x` callers):
+- **Rich PR summary & collaboration controls (`action.yml`, `.github/workflows/sync-reusable.yml`, `src/validate.sh`, `src/deliver.sh`, `src/deliver_lib/pr.sh`, `src/deliver_lib/helpers.py`)**: adds optional `pr_draft` (passed as `--draft` only on `gh pr create`, never on `gh pr edit`), `pr_assignees` (incl. `@me`, max 10, deduped case-insensitively), and `pr_reviewers` (users or `org/team-slug`, max 10) with non-fatal warning loops and summary counts. Replaces minimal PR descriptions with a compact metrics table rendered via `--body-file` (≤ 32 KiB cap, up to 50 changed paths, dynamic tilde fences, clickable Workflow Run link, and privacy redaction on public repositories when `debug_listing=false`).
+- **Exact change-count outputs (`action.yml`, `.github/workflows/sync-reusable.yml`, `src/deliver.sh`, `src/deliver_lib/common.sh`)**: emits `added_count`, `modified_count`, and `deleted_count` across `dry_run`, PR, and no-op paths (with 5-way input/output parity enforced in `.github/workflows/ci.yml`) and renders `Changes | +A / ~M / -D` in Step Summary and PR bodies.
+- **Depth limit filter (`max_depth`) (`action.yml`, `.github/workflows/sync-reusable.yml`, `src/validate.sh`, `src/pull.sh`)**: adds optional `max_depth` (`1`–`20`, mutually exclusive with `mirror_delete`), appended to `RCLONE_ARGS` so `rclone size`, `lsf`, and `copy` enforce the same traversal depth and deep excluded files do not falsely trip pre-download ceilings.
+- **Single-issue failure alert template (`examples/caller-with-failure-alert.yml`)**: adds an `actionlint`-validated workflow example that opens or updates one deduplicated alert issue (`<!-- gdrive-sync-failure-alert -->`) via bounded pagination (`timeout=30`, max 10 pages, 256 KiB cap) without leaking secrets or private filenames.
+- **Pure-stdlib release helper (`scripts/prepare_release.py`, `tests/test_prepare_release.py`)**: adds `pin-runtime`, `pin-reusable`, `verify`, and `print-tag-cmd` (local SSH-signed tag workflow) commands checked by `ruff`, `mypy`, and `unittest`.
+- **AI-first English documentation ecosystem (`AGENT_GUIDE.md`, `docs/BEGINNER_GUIDE.md`, `docs/ERROR_INDEX.md`)**: adds a token-saving agent routing guide (4-step multiple-choice wizard, language/OS adaptation rule, batch-AI-first workflow), a beginner step-by-step setup guide, and a fast `error_code` lookup index.
+
+### Fixed
+- **Optional `GITHUB_STEP_SUMMARY` row `set -e` exit (`src/deliver_lib/pr.sh`, `tests/test_deliver.sh`)**: replaced trailing `[ -n ... ] && echo` lines inside the `GITHUB_STEP_SUMMARY` redirect block with explicit `if ...; then ...; fi` statements so empty `pr_reviewers`/`pr_assignees` never terminate `open_pr()` with exit code `1` on runners that set `GITHUB_STEP_SUMMARY` (regression check added in test `15e`).
+
+### Changed
+- **Docs & test coverage**: refreshes `README.md` (`205` lines) and `llms.txt` (`66` lines) with the token-saving docs index and `v1.5.0` input/output references. Expands Python test suite to **92 tests** (**79%** line coverage under `unittest`, 0 skipped on dual-arch Linux CI; 16 MiB single-pass binary throughput `58.3 MB/s` x64 / `40.8 MB/s` arm64) and adds real `rclone v1.76.1 :local:` `--max-depth 1` integration verification.
+- **SHA-Pinned Runtime & Caller Defaults**: pinned `.github/workflows/sync-reusable.yml` (all 3 jobs), `README.md` Quick Start (2 snippets), `examples/caller-action.yml`, `examples/caller-action-wif.yml`, `examples/caller-multi-folder.yml` (both jobs), `llms.txt` (Composite Action ref), and `.github/ISSUE_TEMPLATE/bug_report.yml` to the frozen `v1.5.0` runtime commit `c80acb08c2856ee74f2a59cd7cdee97bbc22ae65` (`action.yml`, `src/`, and `SECURITY.md` are byte-for-byte identical to `v1.5.0`; verified by `main` dual-arch CI Run #53290903217 and OpenSSF Scorecard Run #53290903214). `examples/caller-reusable.yml`, `examples/caller-mobile-auto.yml`, `examples/caller-with-failure-alert.yml`, and the reusable-workflow line in `llms.txt` remain pre-release `@v1.5.0` placeholders to be pinned after publication.
+
 ## [1.4.3] - 2026-12-31
 
 ### Security

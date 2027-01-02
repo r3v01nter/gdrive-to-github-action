@@ -24,8 +24,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    # Pinned to the published v1.4.3 release commit SHA (update during v1.5.0 release pin).
-    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@94ce6cdd507fabab605e890a0895ba4588887df7 # v1.4.3
+    # Pre-release placeholder: pin to the published v1.5.0 release commit SHA after publishing.
+    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@v1.5.0
     with:
       target_subdir: "inbox/gdrive"
       push_mode: "pr"

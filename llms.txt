@@ -1,15 +1,15 @@
-# gdrive-to-github-action (`v1.4.3`)
+# gdrive-to-github-action (`v1.5.0`)
 
 > **Identity:** A **zero-trust hand, not a brain**. This GitHub Action is a controlled delivery pipeline that treats Google Drive and upstream AI-generated files strictly as an **untrusted data plane**. It never executes synced code and never replaces upstream/downstream AI judgment.
 
-## Current Pinned References (`v1.4.3`)
+## Current Pinned References (`v1.5.0`)
 
 Always pin workflows to full 40-char commit SHAs (never mutable `@main`):
 
 - **Reusable workflow (`sync-reusable.yml`)**:
-  `r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@94ce6cdd507fabab605e890a0895ba4588887df7 # v1.4.3`
+  `r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@v1.5.0` *(pre-release placeholder — pin to the published `v1.5.0` release commit SHA after release)*
 - **Composite Action (`action.yml`)**:
-  `r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3`
+  `r3v01nter/gdrive-to-github-action@c80acb08c2856ee74f2a59cd7cdee97bbc22ae65 # v1.5.0`
 
 ## Agent Operating Rules (Read First)
 
