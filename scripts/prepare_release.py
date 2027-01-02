@@ -79,7 +79,7 @@ def _pin_composite_file(path: pathlib.Path, version: str, runtime_sha: str) -> b
     updated = _COMPOSITE_REF_RE.sub(target, orig)
     if path.name == "sync-reusable.yml":
         updated = re.sub(
-            r"# (?:Temporarily @main until v[0-9]+\.[0-9]+\.[0-9]+.*|Pinned to the frozen v[0-9]+\.[0-9]+\.[0-9]+ runtime commit.*)",
+            r"# (?:Temporarily (?:@main|pinned to the frozen v[0-9]+\.[0-9]+\.[0-9]+).*|Pinned to the frozen v[0-9]+\.[0-9]+\.[0-9]+ runtime commit.*)",
             f"# Pinned to the frozen {version} runtime commit (action.yml and src/ are byte-for-byte identical to {version}).",
             updated,
         )

@@ -249,10 +249,10 @@ jobs:
 
       # Cross-repo workflow_call runs inside the caller's checkout where `./` points to the caller repo,
       # so invoke this repository's root composite Action directly.
-      # Temporarily @main until v1.5.0 two-step immutable 40-char SHA release pin.
+      # Temporarily pinned to the frozen v1.4.3 runtime commit until v1.5.0 two-step SHA pin.
       - name: Dry-run Google Drive sync
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@main
+        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -320,10 +320,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.GH_TOKEN || github.token }}
 
-      # Temporarily @main until v1.5.0 two-step immutable 40-char SHA release pin.
+      # Temporarily pinned to the frozen v1.4.3 runtime commit until v1.5.0 two-step SHA pin.
       - name: Sync Google Drive folder
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@main
+        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -392,10 +392,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.GH_TOKEN || github.token }}
 
-      # Temporarily @main until v1.5.0 two-step immutable 40-char SHA release pin.
+      # Temporarily pinned to the frozen v1.4.3 runtime commit until v1.5.0 two-step SHA pin.
       - name: Sync Google Drive folder
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@main
+        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
