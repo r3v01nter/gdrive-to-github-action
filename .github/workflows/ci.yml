@@ -308,8 +308,8 @@ jobs:
           python3 -m venv "${PYTOOLS_VENV}"
           "${PYTOOLS_VENV}/bin/pip" install --quiet --disable-pip-version-check \
             "ruff==0.17.8" "mypy==2.5.0" "coverage==7.18.1"
-          "${PYTOOLS_VENV}/bin/ruff" check src tests
-          "${PYTOOLS_VENV}/bin/mypy" src/guardrails.py src/guardrails_lib src/filter_rules.py src/deliver_lib/helpers.py
+          "${PYTOOLS_VENV}/bin/ruff" check src tests scripts
+          "${PYTOOLS_VENV}/bin/mypy" src/guardrails.py src/guardrails_lib src/filter_rules.py src/deliver_lib/helpers.py scripts/prepare_release.py
           "${PYTOOLS_VENV}/bin/coverage" run --source=src -m unittest discover -s tests -p 'test_*.py' -v
           "${PYTOOLS_VENV}/bin/coverage" report -m
 
@@ -416,4 +416,13 @@ jobs:
           "${RC_BIN}" copy --filter-from "${TMP_RC}/filter2.txt" ":local:${TMP_RC}/src" "${TMP_RC}/dst2"
           COPY2="$(find "${TMP_RC}/dst2" -type f -printf '%P\n' | LC_ALL=C sort)"
           [ "${COPY2}" = "${EXP2}" ] || { echo "::error::Mismatch filter2 copy: got '${COPY2}', expected '${EXP2}'"; exit 1; }
-          echo "[PASS] Real rclone :local: filter integration (Chinese, excludes, [a-z].md) matched 100%."
+
+          # Case 3: --max-depth 1 returns only top-level files and skips drafts/wip.md.
+          mkdir -p "${TMP_RC}/dst3"
+          LSF3="$("${RC_BIN}" lsf -R --files-only --max-depth 1 ":local:${TMP_RC}/src" | LC_ALL=C sort)"
+          EXP3="$(printf '%s\n' "12.md" "a.md" "b.md" "temp.tmp" "中文笔记.md")"
+          [ "${LSF3}" = "${EXP3}" ] || { echo "::error::Mismatch max-depth lsf: got '${LSF3}', expected '${EXP3}'"; exit 1; }
+          "${RC_BIN}" copy --max-depth 1 ":local:${TMP_RC}/src" "${TMP_RC}/dst3"
+          COPY3="$(find "${TMP_RC}/dst3" -type f -printf '%P\n' | LC_ALL=C sort)"
+          [ "${COPY3}" = "${EXP3}" ] || { echo "::error::Mismatch max-depth copy: got '${COPY3}', expected '${EXP3}'"; exit 1; }
+          echo "[PASS] Real rclone :local: filter & max_depth integration (Chinese, excludes, [a-z].md, max-depth=1) matched 100%."

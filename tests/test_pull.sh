@@ -685,4 +685,22 @@ printf '%s' "${OUT_CACHE_TAMPER}" | grep -q 'failed SHA-256 verification; discar
 assert_creds_cleaned "cache_tamper"
 echo "[PASS] pull-task34-runner-tool-cache-reuse-and-invalidation"
 
+# 16. v1.5.0: MAX_DEPTH passes --max-depth to rclone size, lsf, and copy; invalid values rejected
+run_pull "max_depth_2" MAX_DEPTH="2" >/dev/null 2>&1
+for sub in "^size " "^lsf " "^copy "; do
+  if ! grep -E "${sub}" "${TMP_ROOT}/max_depth_2/rclone.log" | grep -q -- '--max-depth 2'; then
+    echo "::error::[FAIL] max_depth_2: rclone ${sub} did not receive --max-depth 2"
+    exit 1
+  fi
+done
+assert_creds_cleaned "max_depth_2"
+if OUT_BAD_MD="$(run_pull "max_depth_bad" MAX_DEPTH="0" 2>&1)"; then
+  echo "::error::[FAIL] max_depth_bad should have failed"
+  exit 1
+fi
+printf '%s' "${OUT_BAD_MD}" | grep -q 'Invalid MAX_DEPTH'
+grep -q '^error_code=INVALID_INPUT$' "${TMP_ROOT}/max_depth_bad/gh_out.txt"
+assert_creds_cleaned "max_depth_bad"
+echo "[PASS] pull-v150-max-depth-forwarding-and-validation"
+
 echo "All pull.sh offline tests passed."

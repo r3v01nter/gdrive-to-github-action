@@ -324,6 +324,14 @@ if [ -n "${MAX_AGE:-}" ]; then
   RCLONE_ARGS+=(--max-age "${MAX_AGE}")
 fi
 
+if [ -n "${MAX_DEPTH:-}" ]; then
+  if ! printf '%s' "${MAX_DEPTH}" | grep -Eq '^([1-9]|1[0-9]|20)$'; then
+    fail_with "INVALID_INPUT" "Invalid MAX_DEPTH='${MAX_DEPTH}' (expected positive integer between 1 and 20)."
+  fi
+  echo "[INFO] Limiting source traversal with --max-depth ${MAX_DEPTH}"
+  RCLONE_ARGS+=(--max-depth "${MAX_DEPTH}")
+fi
+
 report_rclone_failure() {
   local op="$1"
   local raw_err=""

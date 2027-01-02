@@ -168,6 +168,109 @@ class DeliverHelpersTestSuite(unittest.TestCase):
                 helpers.count_stage(str(stage))
             self.assertEqual(ctx.exception.code, 44)
 
+    def test_parse_assignees_and_reviewers(self):
+        self.assertEqual(helpers.parse_assignees("octocat, @me, OctoCat"), ["octocat", "@me"])
+        self.assertEqual(helpers.parse_assignees('["a", "user-1", "@me"]'), ["a", "user-1", "@me"])
+        self.assertEqual(helpers.parse_assignees("  "), [])
+        for bad in (
+            "-leading-dash",
+            "ok,-evil",
+            "bad\x07user",
+            "bad..user",
+            "user-",
+            '["ok", 123]',
+            "[malformed",
+            ",".join(f"u{i}" for i in range(11)),
+        ):
+            with self.subTest(bad_assignee=bad[:24]):
+                with self.assertRaises(ValueError):
+                    helpers.parse_assignees(bad)
+
+        self.assertEqual(helpers.parse_reviewers("octocat, my-org/sec_team-1"), ["octocat", "my-org/sec_team-1"])
+        self.assertEqual(helpers.parse_reviewers('["reviewer1", "org/team"]'), ["reviewer1", "org/team"])
+        for bad in (
+            "@me",
+            "-bad",
+            "org/",
+            "/team",
+            "bad\nuser",
+            ",".join(f"r{i}" for i in range(11)),
+        ):
+            with self.subTest(bad_reviewer=bad[:24]):
+                with self.assertRaises(ValueError):
+                    helpers.parse_reviewers(bad)
+
+    def test_parse_diff_status_z_and_build_pr_body_privacy_and_limits(self):
+        raw_diff = (
+            b"A\0inbox/new.md\0"
+            b"C100\0inbox/a.md\0inbox/copy.md\0"
+            b"M\0inbox/edited.md\0"
+            b"R090\0inbox/old.md\0inbox/renamed.md\0"
+            b"T\0inbox/typechg\0"
+            b"D\0inbox/removed.md\0"
+        )
+        add_c, mod_c, del_c, entries = helpers.parse_diff_status_z(raw_diff)
+        self.assertEqual((add_c, mod_c, del_c), (2, 3, 1))
+        self.assertEqual(len(entries), 6)
+
+        with tempfile.TemporaryDirectory() as td:
+            diff_file = pathlib.Path(td) / "diff.z"
+            # Build 60 files including one containing '~~~~' to verify dynamic tilde fence & 50-file truncation.
+            many_parts = [b"A\0inbox/fence~~~~test.md\0"]
+            for i in range(59):
+                many_parts.append(f"A\0inbox/file_{i:02d}.md\0".encode())
+            diff_file.write_bytes(b"".join(many_parts))
+
+            base_env = {
+                "PR_COMMIT": "abc1234",
+                "PR_BASE": "main",
+                "CLEAN_SUBDIR": "inbox/gdrive",
+                "ADDED_COUNT": "60",
+                "MODIFIED_COUNT": "0",
+                "DELETED_COUNT": "0",
+                "STAGED_COUNT": "60",
+                "IGNORED_COUNT": "0",
+                "UNZIPPED_COUNT": "1",
+                "MIRROR_DELETE": "false",
+                "PR_CHANGES_FILE": str(diff_file),
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_RUN_ID": "98765",
+            }
+
+            # Public repo with debug_listing=false redacts filenames and keeps stats + run link.
+            pub_body = helpers.build_pr_body({**base_env, "IS_PRIVATE_REPO": "false", "DEBUG_LISTING": "false"})
+            self.assertIn("[#98765](https://github.com/owner/repo/actions/runs/98765)", pub_body)
+            self.assertIn("`+60 / ~0 / -0`", pub_body)
+            self.assertIn("redacted on public repositories", pub_body)
+            self.assertNotIn("file_00.md", pub_body)
+            self.assertIn("Review before merging.", pub_body)
+
+            # Private repo renders collapsible list truncated to 50 and widens tilde fence past ~~~~.
+            priv_body = helpers.build_pr_body({**base_env, "IS_PRIVATE_REPO": "true", "DEBUG_LISTING": "false"})
+            self.assertIn("<details><summary>Changed files (showing up to 50 of 60)</summary>", priv_body)
+            self.assertIn("~~~~~text", priv_body)
+            self.assertIn("fence~~~~test.md", priv_body)
+            self.assertIn("... (truncated; showing first 50 of 60)", priv_body)
+            self.assertNotIn("file_58.md", priv_body)
+            self.assertLessEqual(len(priv_body.encode("utf-8")), helpers.MAX_PR_BODY_BYTES)
+
+            # Public repo with debug_listing=true also reveals filenames.
+            dbg_body = helpers.build_pr_body({**base_env, "IS_PRIVATE_REPO": "false", "DEBUG_LISTING": "true"})
+            self.assertIn("file_00.md", dbg_body)
+
+            # Oversized paths remain strictly capped at MAX_PR_BODY_BYTES (32 KiB).
+            huge_file = pathlib.Path(td) / "huge.z"
+            huge_parts = [f"A\0inbox/{'x' * 900}_{i}.md\0".encode() for i in range(50)]
+            huge_file.write_bytes(b"".join(huge_parts))
+            huge_body = helpers.build_pr_body({
+                **base_env,
+                "IS_PRIVATE_REPO": "true",
+                "PR_CHANGES_FILE": str(huge_file),
+            })
+            self.assertLessEqual(len(huge_body.encode("utf-8")), helpers.MAX_PR_BODY_BYTES)
+            self.assertIn("</details>", huge_body)
+
 
 class FilterRulesTestSuite(unittest.TestCase):
     def test_rejects_empty_brace_branches_and_invalid_rules(self):

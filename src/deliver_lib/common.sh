@@ -244,6 +244,7 @@ write_sync_summary() {
   local staged_count="$5" ignored_count="$6" staged_bytes="$7"
   local unzip_archives="$8" export_docs="$9" export_formats="${10}"
   local mirror_delete="${11}" del_count="${12}" max_age="${13}" commit_sha="${14}"
+  local added_count="${15:-0}" modified_count="${16:-0}" deleted_count="${17:-0}"
   local export_display="\`${export_docs}\`"
   [ "${export_docs}" = "true" ] && export_display="\`true\` (\`${export_formats}\`)"
   {
@@ -254,6 +255,7 @@ write_sync_summary() {
     echo "| Target directory | \`${display_target}\` |"
     echo "| Base branch | \`${base_branch}\` |"
     echo "| Push mode | \`${push_mode}\` (\`${delivered_branch}\`) |"
+    echo "| Changes | \`+${added_count} / ~${modified_count} / -${deleted_count}\` |"
     echo "| Staged files | ${staged_count} |"
     echo "| Ignored by .gitignore | ${ignored_count} |"
     echo "| Total size (bytes) | ${staged_bytes} |"

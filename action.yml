@@ -54,6 +54,22 @@ inputs:
     description: "Optional comma-separated Pull Request labels (max 10 labels, 50 chars each; missing labels warn without failing)."
     required: false
     default: ""
+  pr_draft:
+    description: "Create new Pull Requests as draft when push_mode='pr' (does not change draft state of existing open PRs)."
+    required: false
+    default: "false"
+  pr_assignees:
+    description: "Optional comma-separated or JSON array of GitHub usernames (or '@me', max 10) to assign to synced PRs (non-fatal)."
+    required: false
+    default: ""
+  pr_reviewers:
+    description: "Optional comma-separated or JSON array of GitHub usernames or 'org/team-slug' (max 10) to request review on synced PRs (non-fatal)."
+    required: false
+    default: ""
+  max_depth:
+    description: "Optional positive integer (1-20) passed as rclone --max-depth; incompatible with mirror_delete."
+    required: false
+    default: ""
   unzip_archives:
     description: "Safely extract .zip archives in the source folder and skip raw .zip files."
     required: false
@@ -130,6 +146,15 @@ outputs:
   staged_bytes:
     description: "Total size in bytes of staged files that passed guardrails."
     value: ${{ steps.guardrails.outputs.staged_bytes }}
+  added_count:
+    description: "Number of added files (A/C in git diff --cached, or planned additions in dry_run)."
+    value: ${{ steps.deliver.outputs.added_count }}
+  modified_count:
+    description: "Number of modified files (M/T/R in git diff --cached, or planned updates in dry_run)."
+    value: ${{ steps.deliver.outputs.modified_count }}
+  deleted_count:
+    description: "Number of deleted files (D in git diff --cached, or planned deletions in dry_run)."
+    value: ${{ steps.deliver.outputs.deleted_count }}
   ignored_count:
     description: "Number of staged files skipped by .gitignore during git add."
     value: ${{ steps.deliver.outputs.ignored_count }}
@@ -162,6 +187,10 @@ runs:
         RAW_PR_BRANCH: ${{ inputs.pr_branch }}
         RAW_PR_TITLE: ${{ inputs.pr_title }}
         RAW_PR_LABELS: ${{ inputs.pr_labels }}
+        RAW_PR_DRAFT: ${{ inputs.pr_draft }}
+        RAW_PR_ASSIGNEES: ${{ inputs.pr_assignees }}
+        RAW_PR_REVIEWERS: ${{ inputs.pr_reviewers }}
+        RAW_MAX_DEPTH: ${{ inputs.max_depth }}
         RAW_UNZIP_ARCHIVES: ${{ inputs.unzip_archives }}
         RAW_EXPORT_GOOGLE_DOCS: ${{ inputs.export_google_docs }}
         RAW_EXPORT_FORMATS: ${{ inputs.google_docs_export_formats }}
@@ -195,6 +224,7 @@ runs:
         GOOGLE_DOCS_EXPORT_FORMATS: ${{ steps.validate.outputs.google_docs_export_formats }}
         DEBUG_LISTING: ${{ steps.validate.outputs.debug_listing }}
         MAX_AGE: ${{ steps.validate.outputs.max_age }}
+        MAX_DEPTH: ${{ steps.validate.outputs.max_depth }}
       run: |
         set -euo pipefail
         echo "::group::Install pinned rclone and pull from Google Drive"
@@ -264,7 +294,20 @@ runs:
         PR_TREE_UNCHANGED: ${{ steps.deliver.outputs.pr_tree_unchanged }}
         CUSTOM_PR_TITLE: ${{ steps.validate.outputs.pr_title }}
         PR_LABELS: ${{ steps.validate.outputs.pr_labels }}
+        PR_DRAFT: ${{ steps.validate.outputs.pr_draft }}
+        PR_ASSIGNEES: ${{ steps.validate.outputs.pr_assignees }}
+        PR_REVIEWERS: ${{ steps.validate.outputs.pr_reviewers }}
         CLEAN_SUBDIR: ${{ steps.validate.outputs.clean_subdir }}
+        ADDED_COUNT: ${{ steps.deliver.outputs.added_count }}
+        MODIFIED_COUNT: ${{ steps.deliver.outputs.modified_count }}
+        DELETED_COUNT: ${{ steps.deliver.outputs.deleted_count }}
+        STAGED_COUNT: ${{ steps.guardrails.outputs.staged_count }}
+        IGNORED_COUNT: ${{ steps.deliver.outputs.ignored_count }}
+        UNZIPPED_COUNT: ${{ steps.guardrails.outputs.unzipped_count }}
+        MIRROR_DELETE: ${{ steps.validate.outputs.mirror_delete }}
+        PR_CHANGES_FILE: ${{ steps.deliver.outputs.changes_file }}
+        IS_PRIVATE_REPO: ${{ github.event.repository.private || false }}
+        DEBUG_LISTING: ${{ steps.validate.outputs.debug_listing }}
       run: |
         set -euo pipefail
         echo "::group::Open or update Pull Request"
@@ -278,4 +321,4 @@ runs:
         [ -n "${RUNNER_TEMP:-}" ] || exit 0
         rm -f "${RUNNER_TEMP}/gdrive-sa.json" "${RUNNER_TEMP}/rclone.conf" "${RUNNER_TEMP}/rclone-filter.txt" "${RUNNER_TEMP}/gdrive_lsf.txt"
         rm -rf "${RUNNER_TEMP}/rclone-dl" "${RUNNER_TEMP}/rclone-bin" "${RUNNER_TEMP}/gdrive_raw" "${RUNNER_TEMP}/gdrive_stage"
-        rm -rf "${RUNNER_TEMP}"/gdrive-pull.* "${RUNNER_TEMP}"/gdrive-raw.* "${RUNNER_TEMP}"/gdrive-stage.*
+        rm -rf "${RUNNER_TEMP}"/gdrive-pull.* "${RUNNER_TEMP}"/gdrive-raw.* "${RUNNER_TEMP}"/gdrive-stage.* "${RUNNER_TEMP}"/gdrive-pr-changes.*

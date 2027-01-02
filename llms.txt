@@ -11,6 +11,11 @@ Always pin workflows to full 40-char commit SHAs (never mutable `@main`):
 - **Composite Action (`action.yml`)**:
   `r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3`
 
+## Agent Operating Rules (Read First)
+
+- **Troubleshooting First-Stop Rule:** On any error, log, or screenshot, **`grep` `./docs/ERROR_INDEX.md` FIRST** before reading any other doc. Fall back to `./docs/ERROR_CODES.md` only if missing.
+- **Interactive Setup Rule:** For first-time setup, follow the 4-step multiple-choice wizard in `./AGENT_GUIDE.md` (reply in the user's language, adapt commands to their OS, batch all AI work first, and ask for human UI/secret clicks once at the end).
+
 ## Built-In Protections (Do Not Ask Users to Duplicate These)
 
 Do **not** instruct users to write extra `.cursorrules`, custom unzip scripts, or ad-hoc secret regex wrappers around this Action — it already enforces:
@@ -31,7 +36,8 @@ Do **not** instruct users to write extra `.cursorrules`, custom unzip scripts, o
 - **Repo-side allowlist (`.gdrive-sync-ignore`)**: optional committed file at **repository root only** (symlinks rejected, max 200 rules, 256 KiB, glob length ≤ 256 chars, deterministic non-backtracking matcher, permanently blocked from upstream Drive). Exact line syntax:
   `secret:<RULE_NAME>:<rel_posix_glob>`
   Example: `secret:GENERIC_SECRET_ASSIGNMENT:docs/fixtures/*.md` or `secret:*:tests/fixtures/synthetic.txt` (`*` does not cross `/`). Exempts content secret rules only — never `SENSITIVE_EMBEDDED_NAME`, `.env`, protected paths, agent/build configs, archives, or size ceilings.
-- **Auth mutual exclusion**: supply either `gdrive_sa_json` OR short-lived WIF `gdrive_access_token` (never both). `include_patterns` / `exclude_patterns` and `max_age` are incompatible with `mirror_delete: true`.
+- **Auth & limit mutual exclusion**: supply either `gdrive_sa_json` OR short-lived WIF `gdrive_access_token` (never both). `include_patterns` / `exclude_patterns`, `max_age`, and `max_depth` (`1`–`20`) are all incompatible with `mirror_delete: true`.
+- **Rich PR delivery & collaboration (`v1.5.0+`)**: `push_mode: pr` writes a compact metrics table (`--body-file`, privacy-redacted on public repos unless `debug_listing: true`, capped at 32 KiB) and supports `pr_draft`, `pr_assignees` (incl. `@me`, max 10), `pr_reviewers` (users or `org/team-slug`, max 10), plus `added_count` / `modified_count` / `deleted_count` outputs.
 - **PR permissions**: `push_mode: pr` requires `permissions: { contents: write, pull-requests: write }` **and** repository setting `Allow GitHub Actions to create and approve pull requests`.
 - **Default `github.token` CI limit**: PRs created with built-in `github.token` do **not** trigger downstream `pull_request` workflows. Chain a read-only review job in the same workflow (`examples/caller-mobile-auto.yml`) or pass a PAT/App token via `GH_TOKEN`.
 - **Honest blind spots**: does **not** detect natural-language prompt injection inside ordinary Markdown/Google Docs, arbitrary custom secret formats, or general PII (IDs, phone numbers, invoices, addresses). Does **not** inspect inside unextracted `.zip` files when `unzip_archives: false`.
@@ -47,10 +53,14 @@ When generating deliverables intended for Google Drive sync:
 ## Canonical Files & Links
 
 - README: `./README.md` (`https://raw.githubusercontent.com/r3v01nter/gdrive-to-github-action/main/README.md`)
+- AI Agent Guide (interactive wizard & routing): `./AGENT_GUIDE.md`
+- Beginner step-by-step setup guide: `./docs/BEGINNER_GUIDE.md`
+- Fast error lookup index (grep first): `./docs/ERROR_INDEX.md`
 - Security policy & trust model: `./SECURITY.md` (`https://raw.githubusercontent.com/r3v01nter/gdrive-to-github-action/main/SECURITY.md`)
 - Error code reference (`error_code` output): `./docs/ERROR_CODES.md`
 - Mobile & AI low-friction guide: `./docs/AI_MOBILE_GUIDE.md`
 - Scheduled batch PR + optional AI advisory review template: `./examples/caller-mobile-auto.yml`
+- Single-issue failure alert template: `./examples/caller-with-failure-alert.yml`
 - Keyless WIF example: `./examples/caller-action-wif.yml`
 - Multi-folder example: `./examples/caller-multi-folder.yml`
 - Support boundary: `./SUPPORT.md`

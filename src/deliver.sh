@@ -124,6 +124,10 @@ fi
 PUSH_START="$(date +%s)"
 DELETE_COUNT=0
 IGNORED_COUNT=0
+ADDED_COUNT=0
+MODIFIED_COUNT=0
+DELETED_COUNT=0
+CHANGES_FILE=""
 CONFIRM_TOKEN=""
 BASE_HEAD_SHA="$(git_safe rev-parse HEAD)"
 
@@ -162,9 +166,13 @@ if [ "${DRY_RUN}" = "true" ]; then
   emit_output "planned_deletions" "${DELETE_COUNT}"
   emit_output "delete_snapshot_token" "${CONFIRM_TOKEN}"
   emit_output "ignored_count" "0"
+  emit_output "added_count" "${DRY_ADDED}"
+  emit_output "modified_count" "${DRY_UPDATED}"
+  emit_output "deleted_count" "${DELETE_COUNT}"
   emit_output "has_changes" "false"
   emit_output "pr_ready" "false"
   emit_output "pr_tree_unchanged" "false"
+  emit_output "changes_file" ""
   write_dry_run_summary "${CLEAN_SUBDIR}" "${BASE_BRANCH}" "${PUSH_MODE}" "${STAGED_COUNT}" "${STAGED_BYTES}" \
     "${DRY_ADDED}" "${DRY_UPDATED}" "${DELETE_COUNT}" "${CONFIRM_TOKEN}" "${DEL_LIST_TMP}" "${IS_PRIVATE_REPO}" "${DEBUG_LISTING}"
   rm -f "${DRY_RUN_TMP}" "${DEL_LIST_TMP}"
@@ -194,7 +202,11 @@ if [ "${MIRROR_DELETE}" = "true" ]; then
     [ "${DELETE_COUNT}" -eq 0 ] && NEXT_HINT="No files would be deleted."
     echo "[INFO] PREVIEW mode complete: no files deleted or committed. ${NEXT_HINT}"
     emit_output "ignored_count" "0"
+    emit_output "added_count" "0"
+    emit_output "modified_count" "0"
+    emit_output "deleted_count" "0"
     emit_output "has_changes" "false"
+    emit_output "changes_file" ""
     write_preview_summary "${CLEAN_SUBDIR}" "${STAGED_COUNT}" "${DELETE_COUNT}" "${CONFIRM_TOKEN}" "${NEXT_HINT}" "${DEL_LIST_TMP}" "${IS_PRIVATE_REPO}" "${DEBUG_LISTING}"
     rm -f "${DEL_LIST_TMP}"
     exit 0
@@ -230,10 +242,35 @@ DELIVERED_BRANCH="${BASE_BRANCH}"
 if git_safe diff --cached --quiet; then
   echo "[TIMING] Push phase took $(($(date +%s) - PUSH_START))s"
   echo "No changes detected after syncing from Google Drive. Skipping commit and push."
+  emit_output "added_count" "0"
+  emit_output "modified_count" "0"
+  emit_output "deleted_count" "0"
   emit_output "has_changes" "false"
   emit_output "pr_ready" "false"
   emit_output "pr_tree_unchanged" "false"
+  emit_output "changes_file" ""
 else
+  if [ "${PUSH_MODE}" = "pr" ] && [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ]; then
+    DIFF_STATUS_TMP="$(mktemp "${RUNNER_TEMP}/gdrive-pr-changes.XXXXXX")"
+  else
+    DIFF_STATUS_TMP="$(mktemp)"
+  fi
+  chmod 600 "${DIFF_STATUS_TMP}"
+  git_safe diff --cached --name-status -z > "${DIFF_STATUS_TMP}"
+  DIFF_STATS="$(python3 "${DELIVER_HELPERS}" diff-stats "${DIFF_STATUS_TMP}")"
+  ADDED_COUNT="$(printf '%s' "${DIFF_STATS}" | awk '{print $1}')"
+  MODIFIED_COUNT="$(printf '%s' "${DIFF_STATS}" | awk '{print $2}')"
+  DELETED_COUNT="$(printf '%s' "${DIFF_STATS}" | awk '{print $3}')"
+  emit_output "added_count" "${ADDED_COUNT}"
+  emit_output "modified_count" "${MODIFIED_COUNT}"
+  emit_output "deleted_count" "${DELETED_COUNT}"
+  if [ "${PUSH_MODE}" = "pr" ]; then
+    CHANGES_FILE="${DIFF_STATUS_TMP}"
+    emit_output "changes_file" "${CHANGES_FILE}"
+  else
+    rm -f "${DIFF_STATUS_TMP}"
+    emit_output "changes_file" ""
+  fi
   TRIMMED_MSG="$(python3 "${DELIVER_HELPERS}" trim-commit-msg)" \
     || fail_with "INVALID_INPUT" "commit_message must not contain NUL bytes."
   COMMIT_MSG="${TRIMMED_MSG:-chore(sync): sync deliverables from Google Drive ($(date -u '+%Y-%m-%d %H:%M:%S UTC'))}"
@@ -255,4 +292,5 @@ fi
 
 write_sync_summary "${CLEAN_SUBDIR}" "${BASE_BRANCH}" "${PUSH_MODE}" "${DELIVERED_BRANCH}" \
   "${STAGED_COUNT}" "${IGNORED_COUNT}" "${STAGED_BYTES}" "${UNZIP_ARCHIVES}" "${EXPORT_GOOGLE_DOCS}" \
-  "${GOOGLE_DOCS_EXPORT_FORMATS}" "${MIRROR_DELETE}" "${DELETE_COUNT}" "${MAX_AGE}" "${COMMIT_SHA_OUT}"
+  "${GOOGLE_DOCS_EXPORT_FORMATS}" "${MIRROR_DELETE}" "${DELETE_COUNT}" "${MAX_AGE}" "${COMMIT_SHA_OUT}" \
+  "${ADDED_COUNT}" "${MODIFIED_COUNT}" "${DELETED_COUNT}"

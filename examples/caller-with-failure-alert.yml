@@ -1,0 +1,196 @@
+# Example: scheduled/manual Google Drive sync with automatic single-issue failure alerting.
+#
+# SETUP:
+# 1. Add secrets GDRIVE_SA_JSON (read-only Service Account JSON) and GDRIVE_FOLDER_ID.
+# 2. Enable "Allow GitHub Actions to create and approve pull requests" under
+#    Settings -> Actions -> General -> Workflow permissions (when push_mode='pr').
+# 3. On sync failure, notify_failure opens or updates ONE open issue marked with
+#    <!-- gdrive-sync-failure-alert --> (no issue storm, no secrets or filenames leaked).
+name: Sync from Google Drive (With Failure Alert)
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gdrive-sync-alerted
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    permissions:
+      contents: write
+      pull-requests: write
+    # Pinned to the published v1.4.3 release commit SHA (update during v1.5.0 release pin).
+    uses: r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@94ce6cdd507fabab605e890a0895ba4588887df7 # v1.4.3
+    with:
+      target_subdir: "inbox/gdrive"
+      push_mode: "pr"
+      mirror_delete: false
+      export_google_docs: true
+      unzip_archives: true
+    secrets:
+      GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+      GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+
+  notify_failure:
+    needs: sync
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update single failure alert issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_ERROR_CODE: ${{ needs.sync.outputs.error_code }}
+          RUN_SERVER_URL: ${{ github.server_url }}
+          RUN_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import json
+          import os
+          import re
+          import select
+          import subprocess
+          import sys
+          import time
+
+          MARKER = "<!-- gdrive-sync-failure-alert -->"
+          MAX_ISSUE_PAGES = 10
+          MAX_ISSUE_API_BYTES = 256 * 1024
+          ERROR_INDEX_URL = "https://github.com/r3v01nter/gdrive-to-github-action/blob/main/docs/ERROR_INDEX.md"
+
+          def _run_bounded_gh(cmd, *, max_bytes, timeout_sec):
+              proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              assert proc.stdout is not None
+              fd = proc.stdout.fileno()
+              buf = bytearray()
+              deadline = time.monotonic() + timeout_sec
+              overflow = False
+              try:
+                  while True:
+                      rem = deadline - time.monotonic()
+                      if rem <= 0:
+                          proc.kill()
+                          proc.wait(timeout=5)
+                          raise TimeoutError("gh api timed out")
+                      ready, _, _ = select.select([fd], [], [], rem)
+                      if not ready:
+                          proc.kill()
+                          proc.wait(timeout=5)
+                          raise TimeoutError("gh api timed out")
+                      chunk = os.read(fd, min(4096, max_bytes - len(buf) + 1))
+                      if not chunk:
+                          break
+                      buf.extend(chunk)
+                      if len(buf) > max_bytes:
+                          overflow = True
+                          proc.kill()
+                          proc.wait(timeout=5)
+                          break
+                  rc = proc.wait(timeout=5) if not overflow else -1
+              finally:
+                  proc.stdout.close()
+              return rc, bytes(buf), overflow
+
+          repo = os.environ.get("RUN_REPO", "").strip()
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+              print("::error::Invalid or missing GITHUB_REPOSITORY.")
+              sys.exit(1)
+
+          server_url = os.environ.get("RUN_SERVER_URL", "https://github.com").strip().rstrip("/")
+          if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?", server_url):
+              server_url = "https://github.com"
+
+          run_id = os.environ.get("RUN_ID", "").strip()
+          if re.fullmatch(r"[0-9]+", run_id):
+              run_ref = f"[#{run_id}]({server_url}/{repo}/actions/runs/{run_id})"
+          else:
+              run_ref = "`unknown`"
+
+          raw_code = os.environ.get("SYNC_ERROR_CODE", "").strip()
+          error_code = raw_code if re.fullmatch(r"[A-Z0-9_]{1,40}", raw_code) else "UNKNOWN"
+
+          jq_expr = (
+              "[.[] | {number: .number, is_pr: (.pull_request != null), "
+              f"has_marker: ((.body // \"\") | contains({json.dumps(MARKER)}))}}]"
+          )
+          existing_number = None
+          bytes_total = 0
+          for page_num in range(1, MAX_ISSUE_PAGES + 1):
+              remaining = MAX_ISSUE_API_BYTES - bytes_total
+              if remaining <= 0:
+                  print("::warning::Open issues response exceeded 256 KiB cap; skipping alert update.")
+                  sys.exit(0)
+              try:
+                  rc, raw_bytes, overflow = _run_bounded_gh(
+                      [
+                          "gh",
+                          "api",
+                          f"repos/{repo}/issues?state=open&per_page=100&page={page_num}",
+                          "--jq",
+                          jq_expr,
+                      ],
+                      max_bytes=remaining,
+                      timeout_sec=30,
+                  )
+              except TimeoutError:
+                  print(f"::warning::Timed out listing open issues on page {page_num}; skipping alert update.")
+                  sys.exit(0)
+              if overflow:
+                  print("::warning::Open issues response exceeded 256 KiB cap; skipping alert update.")
+                  sys.exit(0)
+              if rc != 0:
+                  print("::error::Failed to query open issues for failure alert deduplication.")
+                  sys.exit(1)
+              bytes_total += len(raw_bytes)
+              raw_page = raw_bytes.decode("utf-8", errors="replace")
+              items = json.loads(raw_page) if raw_page.strip() else []
+              if not isinstance(items, list):
+                  print("::error::Unexpected open issues API response shape.")
+                  sys.exit(1)
+              for item in items:
+                  if not item.get("is_pr") and item.get("has_marker") is True:
+                      existing_number = item.get("number")
+                      break
+              if existing_number is not None or len(items) < 100:
+                  break
+          else:
+              print(f"::warning::Open issues reached {MAX_ISSUE_PAGES}-page cap; skipping alert issue creation.")
+              sys.exit(0)
+
+          title = "alert(sync): Google Drive sync failed"
+          body = (
+              f"{MARKER}\n"
+              "### Google Drive Sync Failure Alert\n\n"
+              "| Field | Value |\n"
+              "| :--- | :--- |\n"
+              f"| Workflow run | {run_ref} |\n"
+              f"| `error_code` | `{error_code}` |\n"
+              f"| Troubleshooting | [docs/ERROR_INDEX.md]({ERROR_INDEX_URL}) |\n\n"
+              "No secrets or private filenames are included in this alert. "
+              "Look up the `error_code` above in `ERROR_INDEX.md` for the 1-step fix.\n"
+          )
+
+          payload = json.dumps({"title": title, "body": body})
+          if existing_number is not None:
+              cmd = ["gh", "api", "-X", "PATCH", f"repos/{repo}/issues/{existing_number}", "--input", "-"]
+              action_word = f"updated #{existing_number}"
+          else:
+              cmd = ["gh", "api", "-X", "POST", f"repos/{repo}/issues", "--input", "-"]
+              action_word = "created"
+          proc = subprocess.run(cmd, input=payload, capture_output=True, text=True, encoding="utf-8", check=False)
+          if proc.returncode != 0:
+              print("::error::Failed to create or update failure alert issue.")
+              sys.exit(1)
+          print(f"[INFO] Failure alert issue {action_word} (error_code={error_code}).")
+          PYEOF

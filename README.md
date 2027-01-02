@@ -7,7 +7,29 @@
 
 Pull files, `.zip` bundles, and native Google Docs from a Google Drive folder into any GitHub repository with SHA256-pinned `rclone`, hardened archive extraction, AI rules-file backdoor protection, secret scanning, two-phase snapshot deletion, and idempotent Pull Request delivery — a **zero-trust hand, not a brain**.
 
-> **Mobile & AI App Quick Links:** [llms.txt](./llms.txt) (single-file context card for AI apps) · [docs/AI_MOBILE_GUIDE.md](./docs/AI_MOBILE_GUIDE.md) (3-step low-friction guide + prompt card) · [examples/caller-mobile-auto.yml](./examples/caller-mobile-auto.yml) (scheduled batch PR + optional AI advisory review).
+> **Quick Links:** [Beginner Step-by-Step Guide](./docs/BEGINNER_GUIDE.md) · [AI Agent Guide (Interactive Wizard)](./AGENT_GUIDE.md) · [Error Lookup Index](./docs/ERROR_INDEX.md) · [llms.txt](./llms.txt) · [Security](./SECURITY.md)
+
+## Design Goals
+
+- **Zero-trust hand, not a brain:** Treat Google Drive and upstream AI outputs strictly as an untrusted data plane — never execute synced code and never hand GitHub write tokens to AI apps.
+- **Zero third-party runtime deps & immutable pinning:** Pure Python stdlib + pinned `rclone v1.76.1` (SHA-256 verified) and full 40-char commit SHA references everywhere.
+- **Fail-closed safety over convenience:** Block secrets, disguised/sparse/encrypted archives, Windows-unsafe names, AI/build configs, and unconfirmed deletions before commit.
+- **PC-optional, mobile & AI native:** Drop files from any device, batch into one deterministic PR, and review/merge from your phone.
+- **Honest security boundaries:** Clearly disclose what regexes/static scans cannot detect (natural-language prompt injection, arbitrary PII, unextracted ZIPs when `unzip_archives: false`).
+
+## Token-Saving Documentation Index
+
+| File | Purpose | When to Read |
+| :--- | :--- | :--- |
+| [AGENT_GUIDE.md](./AGENT_GUIDE.md) | AI Agent read routing + 4-step multiple-choice setup wizard | First turn when collaborating with an AI assistant |
+| [docs/BEGINNER_GUIDE.md](./docs/BEGINNER_GUIDE.md) | Click-by-click GCP, Drive, GitHub, and first Dry-Run guide | Setting up from scratch (zero experience) |
+| [docs/ERROR_INDEX.md](./docs/ERROR_INDEX.md) | High-density 1-line error symptom → fix lookup table | **First stop** when any run fails or behaves unexpectedly |
+| [docs/ERROR_CODES.md](./docs/ERROR_CODES.md) | Full `error_code` enum definitions & triggers | When `ERROR_INDEX.md` does not cover an edge case |
+| [docs/AI_MOBILE_GUIDE.md](./docs/AI_MOBILE_GUIDE.md) | Scheduled mobile drop-box + copy-paste AI prompt cards | Daily phone / AI app workflow |
+| [llms.txt](./llms.txt) | Single-file compact context card for AI apps | Paste or link once in ChatGPT/Claude/Gemini/DeepSeek |
+| [SECURITY.md](./SECURITY.md) | Threat model, credential rotation, trust boundaries & CVE notes | Security or compliance review |
+
+> **For AI Agents (Quick Launch Rule):** Do not read the entire repo. On errors, **`grep` [docs/ERROR_INDEX.md](./docs/ERROR_INDEX.md) first**. For setup, follow the multiple-choice wizard in [AGENT_GUIDE.md](./AGENT_GUIDE.md) and reply in the user's language.
 
 ```mermaid
 flowchart LR
@@ -70,7 +92,7 @@ steps:
 
 > **CI trigger note:** commits and PRs created with the built-in `GITHUB_TOKEN` do **not** trigger downstream GitHub Actions workflows (auto-opened PRs will not run PR checks automatically). Pass a fine-grained PAT or GitHub App token via `github_token` (or secret `GH_TOKEN` on `sync-reusable.yml`) if you require automatic checks on synced PRs.
 
-Examples: [caller-action.yml](./examples/caller-action.yml) | [caller-action-wif.yml](./examples/caller-action-wif.yml) | [caller-multi-folder.yml](./examples/caller-multi-folder.yml) | [caller-reusable.yml](./examples/caller-reusable.yml) (backed by [.github/workflows/sync-reusable.yml](./.github/workflows/sync-reusable.yml)).
+Examples: [caller-action.yml](./examples/caller-action.yml) | [caller-action-wif.yml](./examples/caller-action-wif.yml) | [caller-multi-folder.yml](./examples/caller-multi-folder.yml) | [caller-reusable.yml](./examples/caller-reusable.yml) | [caller-with-failure-alert.yml](./examples/caller-with-failure-alert.yml).
 
 ## Setup Requirements
 
@@ -96,6 +118,10 @@ Examples: [caller-action.yml](./examples/caller-action.yml) | [caller-action-wif
 | `pr_branch` | `""` | Optional deterministic PR branch for `push_mode: pr` (defaults to `sync/gdrive` or a slug per `target_subdir`). |
 | `pr_title` | `""` | Optional custom single-line PR title (max 200 chars). |
 | `pr_labels` | `""` | Optional comma-separated PR labels (max 10 labels, 50 chars each; missing labels warn without failing). |
+| `pr_draft` | `"false"` | Open **new** PRs as draft when `push_mode: pr` (never toggles existing open PRs). |
+| `pr_assignees` | `""` | Optional comma-separated or JSON array of GitHub usernames (or `@me`, max 10; non-fatal). |
+| `pr_reviewers` | `""` | Optional comma-separated or JSON array of GitHub usernames or `org/team-slug` (max 10; non-fatal). |
+| `max_depth` | `""` | Optional positive integer (`1`–`20`) passed as `rclone --max-depth`; incompatible with `mirror_delete`. |
 | `unzip_archives` | `"true"` | Safely extract `.zip` files and skip raw `.zip` archives. |
 | `export_google_docs` | `"false"` | Export native Google Docs/Sheets/Slides instead of skipping them. |
 | `google_docs_export_formats` | `"md,csv,pptx,pdf"` | Ordered export formats (Docs → `.md`, Sheets → `.csv`, Slides → `.pptx`). |
@@ -123,6 +149,9 @@ Examples: [caller-action.yml](./examples/caller-action.yml) | [caller-action-wif
 | `pr_url` | Created, updated, or reused Pull Request URL when `push_mode: pr` (`pr_ready='true'`). |
 | `staged_count` | Number of staged files that passed guardrails. |
 | `staged_bytes` | Total byte count of staged files. |
+| `added_count` | Added files (`A`/`C` in `git diff --cached`, or planned adds in `dry_run`). |
+| `modified_count` | Modified files (`M`/`T`/`R` in `git diff --cached`, or planned updates in `dry_run`). |
+| `deleted_count` | Deleted files (`D` in `git diff --cached`, or planned deletions in `dry_run`). |
 | `ignored_count` | Number of staged files skipped by `.gitignore` during `git add`. |
 | `planned_deletions` | Planned deletion count when `mirror_delete: true`. |
 | `delete_snapshot_token` | `DELETE:<count>:<sha256_64>` full-state token when `mirror_delete: true`. |
@@ -173,4 +202,4 @@ bash tests/test_pull.sh
 bash tests/test_deliver.sh
 ```
 
-See [docs/ERROR_CODES.md](./docs/ERROR_CODES.md) for error codes, [CHANGELOG.md](./CHANGELOG.md) for release notes, [SUPPORT.md](./SUPPORT.md) for help & support boundaries, and [SECURITY.md](./SECURITY.md) for vulnerability reporting and credential rotation. Maintainers can trigger [.github/workflows/live-e2e.yml](./.github/workflows/live-e2e.yml) manually for isolated Drive + GitHub sandbox E2E verification. Licensed under [MIT](./LICENSE).
+See [docs/ERROR_CODES.md](./docs/ERROR_CODES.md) for error codes, [CHANGELOG.md](./CHANGELOG.md) for release notes, [SUPPORT.md](./SUPPORT.md) for help & support boundaries, and [SECURITY.md](./SECURITY.md) for vulnerability reporting and credential rotation. Maintainers use `scripts/prepare_release.py` for two-step SHA pinning / verification and [.github/workflows/live-e2e.yml](./.github/workflows/live-e2e.yml) for isolated sandbox E2E. Licensed under [MIT](./LICENSE).

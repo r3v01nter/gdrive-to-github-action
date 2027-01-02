@@ -184,6 +184,7 @@ SKIP_NESTED_ZIPS="$(normalize_bool "skip_nested_zips" "${RAW_SKIP_NESTED_ZIPS:-}
 ALLOW_AGENT_CONFIG_FILES="$(normalize_bool "allow_agent_config_files" "${RAW_ALLOW_AGENT_CONFIG_FILES:-}" "false")"
 ALLOW_BUILD_CONFIG_FILES="$(normalize_bool "allow_build_config_files" "${RAW_ALLOW_BUILD_CONFIG_FILES:-}" "false")"
 DRY_RUN="$(normalize_bool "dry_run" "${RAW_DRY_RUN:-}" "false")"
+PR_DRAFT="$(normalize_bool "pr_draft" "${RAW_PR_DRAFT:-}" "false")"
 
 parse_patterns() {
   local label="$1"
@@ -277,6 +278,19 @@ if [ -n "${CLEAN_MAX_AGE}" ]; then
   fi
   if [ "${MIRROR_DELETE}" = "true" ]; then
     fail_with "INVALID_INPUT" "mirror_delete=true cannot be combined with max_age (would delete older files)."
+  fi
+fi
+
+CLEAN_MAX_DEPTH="$(printf '%s' "${RAW_MAX_DEPTH:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+if [[ "${RAW_MAX_DEPTH:-}" == *$'\n'* || "${RAW_MAX_DEPTH:-}" == *$'\r'* ]]; then
+  fail_with "INVALID_INPUT" "max_depth must not contain newline characters."
+fi
+if [ -n "${CLEAN_MAX_DEPTH}" ]; then
+  if ! printf '%s' "${CLEAN_MAX_DEPTH}" | grep -Eq '^([1-9]|1[0-9]|20)$'; then
+    fail_with "INVALID_INPUT" "Invalid max_depth='${CLEAN_MAX_DEPTH}' (expected positive integer between 1 and 20)."
+  fi
+  if [ "${MIRROR_DELETE}" = "true" ]; then
+    fail_with "INVALID_INPUT" "mirror_delete=true cannot be combined with max_depth (would delete deeper files)."
   fi
 fi
 
@@ -421,6 +435,36 @@ PYPRLBL
   fi
 fi
 
+CLEAN_PR_ASSIGNEES=""
+if [ -n "${RAW_PR_ASSIGNEES:-}" ]; then
+  if ! CLEAN_PR_ASSIGNEES="$(python3 - "${SCRIPT_DIR}/deliver_lib" << 'PYPRASS'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import helpers
+items = helpers.parse_assignees(os.environ.get("RAW_PR_ASSIGNEES", ""))
+if items:
+    sys.stdout.write(json.dumps(items, separators=(",", ":")))
+PYPRASS
+  )"; then
+    fail_with "INVALID_INPUT" "Invalid pr_assignees (expected comma-separated or JSON array of GitHub usernames or '@me', max 10)."
+  fi
+fi
+
+CLEAN_PR_REVIEWERS=""
+if [ -n "${RAW_PR_REVIEWERS:-}" ]; then
+  if ! CLEAN_PR_REVIEWERS="$(python3 - "${SCRIPT_DIR}/deliver_lib" << 'PYPRREV'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import helpers
+items = helpers.parse_reviewers(os.environ.get("RAW_PR_REVIEWERS", ""))
+if items:
+    sys.stdout.write(json.dumps(items, separators=(",", ":")))
+PYPRREV
+  )"; then
+    fail_with "INVALID_INPUT" "Invalid pr_reviewers (expected comma-separated or JSON array of GitHub usernames or 'org/team-slug', max 10)."
+  fi
+fi
+
 emit_output "auth_mode" "${AUTH_MODE}"
 emit_output "team_drive_id" "${CLEAN_TEAM_DRIVE_ID}"
 emit_output "include_patterns" "${CLEAN_INCLUDE_PATTERNS}"
@@ -442,7 +486,11 @@ emit_output "target_branch" "${CLEAN_TARGET_BRANCH}"
 emit_output "pr_branch" "${CLEAN_PR_BRANCH}"
 emit_output "pr_title" "${CLEAN_PR_TITLE}"
 emit_output "pr_labels" "${CLEAN_PR_LABELS}"
+emit_output "pr_draft" "${PR_DRAFT}"
+emit_output "pr_assignees" "${CLEAN_PR_ASSIGNEES}"
+emit_output "pr_reviewers" "${CLEAN_PR_REVIEWERS}"
 emit_output "exempt_gh_sha256" "${CLEAN_EXEMPT}"
 emit_output "max_age" "${CLEAN_MAX_AGE}"
+emit_output "max_depth" "${CLEAN_MAX_DEPTH}"
 emit_output "is_root_target" "${IS_ROOT_TARGET}"
 emit_output "clean_subdir" "${CLEAN_SUBDIR}"

@@ -404,6 +404,199 @@ def parse_labels(raw: str, out_path: str | None = None) -> list[str]:
                 fh.write(lbl + "\n")
     return labels
 
+_GH_USER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_GH_REVIEWER_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:/[A-Za-z0-9][A-Za-z0-9_-]{0,99})?$"
+)
+MAX_PR_ACTORS = 10
+MAX_PR_BODY_BYTES = 32 * 1024
+MAX_PR_FILES_SHOWN = 50
+_SAFE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SAFE_RUN_ID_RE = re.compile(r"^[0-9]+$")
+_SAFE_SERVER_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]+)?$")
+
+def _parse_actor_list(raw: str, *, allow_me: bool, pattern: re.Pattern[str], label: str) -> list[str]:
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label} contains forbidden control character.")
+    stripped = raw.strip()
+    if not stripped:
+        return []
+    items: list[str]
+    if stripped.startswith("["):
+        parsed = json.loads(stripped)
+        if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+            raise ValueError(f"{label} JSON array must contain only strings.")
+        items = [x.strip() for x in parsed if x.strip()]
+    else:
+        items = [x.strip() for x in stripped.split(",") if x.strip()]
+    if len(items) > MAX_PR_ACTORS:
+        raise ValueError(f"{label} exceeds maximum count ({MAX_PR_ACTORS}).")
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if item.startswith("-"):
+            raise ValueError(f"{label} entry must not start with '-'.")
+        if not ((allow_me and item == "@me") or pattern.fullmatch(item)):
+            raise ValueError(f"Invalid {label} entry: {item!r}")
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+def parse_assignees(raw: str, out_path: str | None = None) -> list[str]:
+    items = _parse_actor_list(raw, allow_me=True, pattern=_GH_USER_RE, label="pr_assignees")
+    if out_path is not None:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            for item in items:
+                fh.write(item + "\n")
+    return items
+
+def parse_reviewers(raw: str, out_path: str | None = None) -> list[str]:
+    items = _parse_actor_list(raw, allow_me=False, pattern=_GH_REVIEWER_RE, label="pr_reviewers")
+    if out_path is not None:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            for item in items:
+                fh.write(item + "\n")
+    return items
+
+def parse_diff_status_z(raw: bytes) -> tuple[int, int, int, list[str]]:
+    """Parse NUL-delimited ``git diff --cached --name-status -z`` into (added, modified, deleted, lines)."""
+    tokens = raw.split(b"\0")
+    added = 0
+    modified = 0
+    deleted = 0
+    entries: list[str] = []
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        status_b = tokens[idx]
+        idx += 1
+        if not status_b:
+            continue
+        status = status_b.decode("ascii", errors="replace")
+        code = status[0]
+        if code in ("R", "C"):
+            if idx + 1 >= total:
+                break
+            old_p = tokens[idx].decode("utf-8", errors="replace")
+            new_p = tokens[idx + 1].decode("utf-8", errors="replace")
+            idx += 2
+            if code == "C":
+                added += 1
+                entries.append(f"A  {new_p}")
+            else:
+                modified += 1
+                entries.append(f"R  {old_p} -> {new_p}")
+        else:
+            if idx >= total:
+                break
+            path_s = tokens[idx].decode("utf-8", errors="replace")
+            idx += 1
+            if code == "A":
+                added += 1
+                entries.append(f"A  {path_s}")
+            elif code in ("M", "T"):
+                modified += 1
+                entries.append(f"{code}  {path_s}")
+            elif code == "D":
+                deleted += 1
+                entries.append(f"D  {path_s}")
+    return added, modified, deleted, entries
+
+def _safe_int_str(raw: str) -> str:
+    cleaned = raw.strip()
+    return cleaned if re.fullmatch(r"[0-9]+", cleaned) else "0"
+
+def build_pr_body(env: dict[str, str] | None = None) -> str:
+    """Build a compact, privacy-aware, size-capped Markdown PR body."""
+    cfg = os.environ if env is None else env
+    pr_commit = safe_log_str(cfg.get("PR_COMMIT", "").strip() or "unknown")
+    pr_base = safe_log_str(cfg.get("PR_BASE", "").strip() or "unknown")
+    target = safe_log_str(cfg.get("CLEAN_SUBDIR", "").strip() or ".")
+    is_private = _parse_bool(cfg.get("IS_PRIVATE_REPO", "false"))
+    debug_listing = _parse_bool(cfg.get("DEBUG_LISTING", "false"))
+    mirror_delete = _parse_bool(cfg.get("MIRROR_DELETE", "false"))
+    staged_count = _safe_int_str(cfg.get("STAGED_COUNT", "0"))
+    ignored_count = _safe_int_str(cfg.get("IGNORED_COUNT", "0"))
+    unzipped_count = _safe_int_str(cfg.get("UNZIPPED_COUNT", "0"))
+    added = _safe_int_str(cfg.get("ADDED_COUNT", "0"))
+    modified = _safe_int_str(cfg.get("MODIFIED_COUNT", "0"))
+    deleted = _safe_int_str(cfg.get("DELETED_COUNT", "0"))
+
+    server_url = cfg.get("GITHUB_SERVER_URL", "").strip().rstrip("/")
+    repo = cfg.get("GITHUB_REPOSITORY", "").strip()
+    run_id = cfg.get("GITHUB_RUN_ID", "").strip()
+    if (
+        _SAFE_SERVER_URL_RE.fullmatch(server_url)
+        and _SAFE_REPO_RE.fullmatch(repo)
+        and _SAFE_RUN_ID_RE.fullmatch(run_id)
+    ):
+        run_cell = f"[#{run_id}]({server_url}/{repo}/actions/runs/{run_id})"
+    else:
+        run_cell = f"`{safe_log_str(run_id or 'local')}`"
+
+    entries: list[str] = []
+    changes_file = cfg.get("PR_CHANGES_FILE", "").strip()
+    if changes_file and os.path.isfile(changes_file):
+        with open(changes_file, "rb") as fh:
+            raw_diff = fh.read()
+        d_add, d_mod, d_del, entries = parse_diff_status_z(raw_diff)
+        if added == "0" and modified == "0" and deleted == "0" and (d_add or d_mod or d_del):
+            added, modified, deleted = str(d_add), str(d_mod), str(d_del)
+
+    header_lines = [
+        "### Google Drive Sync Delivery",
+        "",
+        "| Metric | Value |",
+        "| :--- | :--- |",
+        f"| Target subdir | `{target}` |",
+        f"| Base branch | `{pr_base}` |",
+        f"| Commit SHA | `{pr_commit}` |",
+        f"| Workflow run | {run_cell} |",
+        f"| Changes | `+{added} / ~{modified} / -{deleted}` |",
+        f"| Staged files | {staged_count} |",
+        f"| Ignored by `.gitignore` | {ignored_count} |",
+        f"| Unzipped archives | {unzipped_count} |",
+        f"| Mirror delete | `{'true' if mirror_delete else 'false'}` |",
+    ]
+    footer = "\n\nReview before merging.\n"
+    base_text = "\n".join(header_lines)
+
+    if is_private or debug_listing:
+        if entries:
+            shown = [safe_log_str(line) for line in entries[:MAX_PR_FILES_SHOWN]]
+            max_tildes = max((len(m.group(0)) for s in shown for m in re.finditer(r"~+", s)), default=0)
+            fence = "~" * max(4, max_tildes + 1)
+            details_open = f"\n\n<details><summary>Changed files (showing up to {MAX_PR_FILES_SHOWN} of {len(entries)})</summary>\n\n{fence}text\n"
+            details_close = f"\n{fence}\n</details>"
+            suffix_trunc = f"\n... (truncated; showing first {{k}} of {len(entries)})"
+            budget = MAX_PR_BODY_BYTES - len((base_text + details_open + details_close + footer).encode("utf-8")) - 96
+            kept: list[str] = []
+            used = 0
+            for idx_e, sline in enumerate(shown):
+                add_len = len(sline.encode("utf-8")) + (1 if idx_e > 0 else 0)
+                if used + add_len > budget:
+                    break
+                kept.append(sline)
+                used += add_len
+            if len(entries) > len(kept):
+                kept.append(suffix_trunc.format(k=len(kept)).lstrip("\n"))
+            body = base_text + details_open + "\n".join(kept) + details_close + footer
+        else:
+            body = base_text + footer
+    else:
+        privacy_note = (
+            "\n\n> Privacy guard: Changed filenames are redacted on public repositories "
+            "when `debug_listing=false`."
+        )
+        body = base_text + privacy_note + footer
+
+    encoded = body.encode("utf-8")
+    if len(encoded) > MAX_PR_BODY_BYTES:
+        return encoded[:MAX_PR_BODY_BYTES].decode("utf-8", errors="ignore")
+    return body
+
 def _parse_bool(val: str) -> bool:
     return val.strip().lower() == "true"
 
@@ -486,6 +679,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         except ValueError:
             return 1
+    if cmd == "parse-assignees":
+        try:
+            parse_assignees(os.environ.get("PR_ASSIGNEES", ""), args[1])
+            return 0
+        except ValueError:
+            return 1
+    if cmd == "parse-reviewers":
+        try:
+            parse_reviewers(os.environ.get("PR_REVIEWERS", ""), args[1])
+            return 0
+        except ValueError:
+            return 1
+    if cmd == "diff-stats":
+        with open(args[1], "rb") as fh:
+            add_c, mod_c, del_c, _ = parse_diff_status_z(fh.read())
+        print(f"{add_c} {mod_c} {del_c}")
+        return 0
+    if cmd == "build-pr-body":
+        body_text = build_pr_body()
+        with open(args[1], "w", encoding="utf-8") as fh:
+            fh.write(body_text)
+        return 0
     if cmd == "trim-commit-msg":
         raw = os.environ.get("CUSTOM_COMMIT_MSG", "")
         if "\x00" in raw:

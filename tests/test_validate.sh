@@ -360,4 +360,33 @@ assert_fail "protected-gdrive-sync-ignore-target-subdir" "protected directory" "
   INPUT_TARGET_SUBDIR=".gdrive-sync-ignore"
 echo "[PASS] task34-gdrive-sync-ignore-subdir-blocked"
 
+# 21. v1.5.0: pr_draft, pr_assignees, pr_reviewers, max_depth validation
+run_validate \
+  RAW_PR_DRAFT="true" \
+  RAW_PR_ASSIGNEES='octocat, @me' \
+  RAW_PR_REVIEWERS='["alice","my-org/sec_team"]' \
+  RAW_MAX_DEPTH="2" >/dev/null
+grep -q '^pr_draft=true$' "${TMP_DIR}/out.txt"
+grep -qxF 'pr_assignees=["octocat","@me"]' "${TMP_DIR}/out.txt"
+grep -qxF 'pr_reviewers=["alice","my-org/sec_team"]' "${TMP_DIR}/out.txt"
+grep -q '^max_depth=2$' "${TMP_DIR}/out.txt"
+run_validate RAW_MAX_DEPTH="1" >/dev/null
+grep -q '^max_depth=1$' "${TMP_DIR}/out.txt"
+run_validate RAW_MAX_DEPTH="20" >/dev/null
+grep -q '^max_depth=20$' "${TMP_DIR}/out.txt"
+echo "[PASS] v150-valid-pr-draft-actors-and-max-depth"
+
+assert_fail "invalid-pr-draft-bool" "Invalid boolean value for pr_draft" "INVALID_INPUT" RAW_PR_DRAFT="yes"
+assert_fail "invalid-pr-assignee-flag" "Invalid pr_assignees" "INVALID_INPUT" RAW_PR_ASSIGNEES="-evil"
+assert_fail "invalid-pr-assignee-ctrl" "Invalid pr_assignees" "INVALID_INPUT" RAW_PR_ASSIGNEES=$'ok,\x07bad'
+assert_fail "invalid-pr-assignee-over10" "Invalid pr_assignees" "INVALID_INPUT" RAW_PR_ASSIGNEES="u1,u2,u3,u4,u5,u6,u7,u8,u9,u10,u11"
+assert_fail "invalid-pr-reviewer-at-me" "Invalid pr_reviewers" "INVALID_INPUT" RAW_PR_REVIEWERS="@me"
+assert_fail "invalid-pr-reviewer-flag" "Invalid pr_reviewers" "INVALID_INPUT" RAW_PR_REVIEWERS="--add-label"
+assert_fail "invalid-max-depth-zero" "Invalid max_depth" "INVALID_INPUT" RAW_MAX_DEPTH="0"
+assert_fail "invalid-max-depth-21" "Invalid max_depth" "INVALID_INPUT" RAW_MAX_DEPTH="21"
+assert_fail "invalid-max-depth-float" "Invalid max_depth" "INVALID_INPUT" RAW_MAX_DEPTH="1.5"
+assert_fail "invalid-max-depth-alpha" "Invalid max_depth" "INVALID_INPUT" RAW_MAX_DEPTH="abc"
+assert_fail "max-depth-with-mirror-delete-blocked" "cannot be combined with max_depth" "INVALID_INPUT" \
+  RAW_MIRROR_DELETE="true" RAW_MAX_DEPTH="1"
+
 echo "All validate.sh tests passed."

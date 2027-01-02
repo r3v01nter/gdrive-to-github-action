@@ -2224,4 +2224,138 @@ grep -q '^pr edit https://github.com/example/repo/pull/777' "${FORK_LOG}"
 [ "$(get_out "${OUT_FORK3}" pr_url)" = "https://github.com/example/repo/pull/777" ]
 echo "[PASS] task40-fork-pr-hijack-prevented"
 
+# --- 26. v1.5.0: Rich PR body (--body-file), --draft, --add-assignee, --add-reviewer (non-fatal) & exact counts ---
+CASE_V150="$(setup_repo v150_ux)"
+V150_BIN="${CASE_V150}/bin"
+V150_LOG="${CASE_V150}/gh.log"
+V150_BODY="${CASE_V150}/captured_body.md"
+mkdir -p "${V150_BIN}"
+cat > "${V150_BIN}/gh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$*" >> "${V150_LOG}"
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "list" ]; then
+  printf '%s\n' "\${FAKE_PR_URL:-}"
+  exit 0
+fi
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "create" ]; then
+  args=("\$@")
+  for ((i=0; i<\${#args[@]}; i++)); do
+    if [ "\${args[\$i]}" = "--body-file" ] && [ \$((i+1)) -lt \${#args[@]} ]; then
+      cp "\${args[\$((i+1))]}" "${V150_BODY}"
+    fi
+  done
+  echo "https://github.com/example/repo/pull/900"
+  exit 0
+fi
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "edit" ]; then
+  args=("\$@")
+  for ((i=0; i<\${#args[@]}; i++)); do
+    if [ "\${args[\$i]}" = "--body-file" ] && [ \$((i+1)) -lt \${#args[@]} ]; then
+      cp "\${args[\$((i+1))]}" "${V150_BODY}"
+    fi
+  done
+  if printf '%s' "\$*" | grep -q -- '--add-reviewer=failteam/review'; then
+    echo "team not found" >&2
+    exit 1
+  fi
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "${V150_BIN}/gh"
+
+# 26a. dry_run emits added_count, modified_count, deleted_count
+cp -a "${CASE_V150}/work/inbox/gdrive/." "${CASE_V150}/stage/"
+printf 'updated a\n' > "${CASE_V150}/stage/a.md"
+printf 'brand new\n' > "${CASE_V150}/stage/new_doc.md"
+OUT_V150_DRY="${CASE_V150}/out_dry.txt"
+: > "${OUT_V150_DRY}"
+(
+  cd "${CASE_V150}/work"
+  env STAGE_DIR="${CASE_V150}/stage" IS_ROOT_TARGET=false CLEAN_SUBDIR="inbox/gdrive" \
+    DRY_RUN=true PUSH_MODE=direct STAGED_COUNT=5 STAGED_BYTES=50 \
+    GITHUB_OUTPUT="${OUT_V150_DRY}" bash "${DELIVER_SH}" >/dev/null
+)
+[ "$(get_out "${OUT_V150_DRY}" added_count)" = "1" ]
+[ "$(get_out "${OUT_V150_DRY}" modified_count)" = "1" ]
+[ "$(get_out "${OUT_V150_DRY}" deleted_count)" = "0" ]
+
+# 26b. PR delivery: exact counts, public redacted --body-file, --draft, assignees, non-fatal reviewer failure
+OUT_V150_DEL="${CASE_V150}/out_del.txt"
+SUM_V150_DEL="${CASE_V150}/sum_del.md"
+RT_V150="${CASE_V150}/rt"
+mkdir -p "${RT_V150}"
+: > "${OUT_V150_DEL}"; : > "${SUM_V150_DEL}"; : > "${V150_LOG}"
+(
+  cd "${CASE_V150}/work"
+  env RUNNER_TEMP="${RT_V150}" STAGE_DIR="${CASE_V150}/stage" IS_ROOT_TARGET=false CLEAN_SUBDIR="inbox/gdrive" \
+    PUSH_MODE=pr PR_BRANCH="sync/v150-test" STAGED_COUNT=5 STAGED_BYTES=50 \
+    GITHUB_OUTPUT="${OUT_V150_DEL}" GITHUB_STEP_SUMMARY="${SUM_V150_DEL}" bash "${DELIVER_SH}" >/dev/null
+)
+[ "$(get_out "${OUT_V150_DEL}" added_count)" = "1" ]
+[ "$(get_out "${OUT_V150_DEL}" modified_count)" = "1" ]
+[ "$(get_out "${OUT_V150_DEL}" deleted_count)" = "0" ]
+grep -q '| Changes | `+1 / ~1 / -0` |' "${SUM_V150_DEL}"
+V150_CHANGES="$(get_out "${OUT_V150_DEL}" changes_file)"
+[ -f "${V150_CHANGES}" ]
+
+OUT_V150_PR="${CASE_V150}/out_pr.txt"
+SUM_V150_PR="${CASE_V150}/sum_pr.md"
+: > "${OUT_V150_PR}"; : > "${SUM_V150_PR}"
+V150_PR_LOG="$(
+  cd "${CASE_V150}/work"
+  env PATH="${V150_BIN}:${PATH}" GH_TOKEN="stub-token" \
+    PR_HEAD="sync/v150-test" PR_BASE="main" PR_COMMIT="$(get_out "${OUT_V150_DEL}" commit_sha)" \
+    CLEAN_SUBDIR="inbox/gdrive" PR_DRAFT="true" \
+    PR_ASSIGNEES='["octocat","@me"]' PR_REVIEWERS='["alice","failteam/review"]' \
+    ADDED_COUNT="1" MODIFIED_COUNT="1" DELETED_COUNT="0" \
+    STAGED_COUNT="5" IGNORED_COUNT="0" UNZIPPED_COUNT="0" MIRROR_DELETE="false" \
+    IS_PRIVATE_REPO="false" DEBUG_LISTING="false" PR_CHANGES_FILE="${V150_CHANGES}" \
+    GITHUB_OUTPUT="${OUT_V150_PR}" GITHUB_STEP_SUMMARY="${SUM_V150_PR}" \
+    bash "${DELIVER_SH}" --open-pr 2>&1
+)"
+grep -q '^pr create .*--body-file .*--draft' "${V150_LOG}"
+grep -q '^pr edit https://github.com/example/repo/pull/900 --add-assignee=octocat' "${V150_LOG}"
+grep -q '^pr edit https://github.com/example/repo/pull/900 --add-assignee=@me' "${V150_LOG}"
+grep -q '^pr edit https://github.com/example/repo/pull/900 --add-reviewer=alice' "${V150_LOG}"
+grep -q '^pr edit https://github.com/example/repo/pull/900 --add-reviewer=failteam/review' "${V150_LOG}"
+printf '%s' "${V150_PR_LOG}" | grep -q '::warning::Failed to request reviewer'
+grep -q 'redacted on public repositories' "${V150_BODY}"
+! grep -q 'new_doc.md' "${V150_BODY}"
+grep -q '| PR assignees | 2 applied, 0 failed |' "${SUM_V150_PR}"
+grep -q '| PR reviewers | 1 applied, 1 failed |' "${SUM_V150_PR}"
+
+# 26c. Updating existing open PR with IS_PRIVATE_REPO=true reveals paths & does NOT pass --draft
+: > "${V150_LOG}"; : > "${V150_BODY}"
+(
+  cd "${CASE_V150}/work"
+  env PATH="${V150_BIN}:${PATH}" GH_TOKEN="stub-token" \
+    FAKE_PR_URL="https://github.com/example/repo/pull/900" \
+    PR_HEAD="sync/v150-test" PR_BASE="main" PR_COMMIT="$(get_out "${OUT_V150_DEL}" commit_sha)" \
+    CLEAN_SUBDIR="inbox/gdrive" PR_DRAFT="true" PR_TREE_UNCHANGED="false" \
+    ADDED_COUNT="1" MODIFIED_COUNT="1" DELETED_COUNT="0" \
+    STAGED_COUNT="5" IGNORED_COUNT="0" UNZIPPED_COUNT="0" MIRROR_DELETE="false" \
+    IS_PRIVATE_REPO="true" DEBUG_LISTING="false" PR_CHANGES_FILE="${V150_CHANGES}" \
+    GITHUB_OUTPUT="${OUT_V150_PR}" bash "${DELIVER_SH}" --open-pr >/dev/null
+)
+grep -q '^pr edit https://github.com/example/repo/pull/900 --title=.* --body-file ' "${V150_LOG}"
+! grep -q -- '--draft' "${V150_LOG}"
+grep -q 'new_doc.md' "${V150_BODY}"
+grep -q '<details><summary>Changed files' "${V150_BODY}"
+
+# 26d. No-op run emits 0/0/0 counts
+OUT_V150_NOOP="${CASE_V150}/out_noop.txt"
+: > "${OUT_V150_NOOP}"
+(
+  cd "${CASE_V150}/work"
+  env STAGE_DIR="${CASE_V150}/stage" IS_ROOT_TARGET=false CLEAN_SUBDIR="inbox/gdrive" \
+    PUSH_MODE=direct STAGED_COUNT=5 STAGED_BYTES=50 \
+    GITHUB_OUTPUT="${OUT_V150_NOOP}" bash "${DELIVER_SH}" >/dev/null
+)
+[ "$(get_out "${OUT_V150_NOOP}" added_count)" = "0" ]
+[ "$(get_out "${OUT_V150_NOOP}" modified_count)" = "0" ]
+[ "$(get_out "${OUT_V150_NOOP}" deleted_count)" = "0" ]
+echo "[PASS] v150-rich-pr-body-actors-draft-and-counts"
+
 echo "All deliver.sh end-to-end tests passed."

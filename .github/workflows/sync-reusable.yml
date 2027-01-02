@@ -48,6 +48,26 @@ on:
         required: false
         type: string
         default: ""
+      pr_draft:
+        description: "Create new Pull Requests as draft when push_mode='pr' (does not change draft state of existing open PRs)."
+        required: false
+        type: boolean
+        default: false
+      pr_assignees:
+        description: "Optional comma-separated or JSON array of GitHub usernames (or '@me', max 10) to assign to synced PRs (non-fatal)."
+        required: false
+        type: string
+        default: ""
+      pr_reviewers:
+        description: "Optional comma-separated or JSON array of GitHub usernames or 'org/team-slug' (max 10) to request review on synced PRs (non-fatal)."
+        required: false
+        type: string
+        default: ""
+      max_depth:
+        description: "Optional positive integer (1-20) passed as rclone --max-depth; incompatible with mirror_delete."
+        required: false
+        type: string
+        default: ""
       unzip_archives:
         description: "Safely extract .zip archives and skip raw .zip files."
         required: false
@@ -144,6 +164,15 @@ on:
       staged_bytes:
         description: "Total size in bytes of staged files that passed guardrails."
         value: ${{ jobs.sync_dry_run.outputs.staged_bytes || jobs.sync_direct.outputs.staged_bytes || jobs.sync_pr.outputs.staged_bytes }}
+      added_count:
+        description: "Number of added files (A/C in git diff --cached, or planned additions in dry_run)."
+        value: ${{ jobs.sync_dry_run.outputs.added_count || jobs.sync_direct.outputs.added_count || jobs.sync_pr.outputs.added_count }}
+      modified_count:
+        description: "Number of modified files (M/T/R in git diff --cached, or planned updates in dry_run)."
+        value: ${{ jobs.sync_dry_run.outputs.modified_count || jobs.sync_direct.outputs.modified_count || jobs.sync_pr.outputs.modified_count }}
+      deleted_count:
+        description: "Number of deleted files (D in git diff --cached, or planned deletions in dry_run)."
+        value: ${{ jobs.sync_dry_run.outputs.deleted_count || jobs.sync_direct.outputs.deleted_count || jobs.sync_pr.outputs.deleted_count }}
       ignored_count:
         description: "Number of staged files skipped by .gitignore during git add."
         value: ${{ jobs.sync_dry_run.outputs.ignored_count || jobs.sync_direct.outputs.ignored_count || jobs.sync_pr.outputs.ignored_count }}
@@ -202,6 +231,9 @@ jobs:
       pr_url: ${{ steps.sync_action.outputs.pr_url }}
       staged_count: ${{ steps.sync_action.outputs.staged_count }}
       staged_bytes: ${{ steps.sync_action.outputs.staged_bytes }}
+      added_count: ${{ steps.sync_action.outputs.added_count }}
+      modified_count: ${{ steps.sync_action.outputs.modified_count }}
+      deleted_count: ${{ steps.sync_action.outputs.deleted_count }}
       ignored_count: ${{ steps.sync_action.outputs.ignored_count }}
       planned_deletions: ${{ steps.sync_action.outputs.planned_deletions }}
       delete_snapshot_token: ${{ steps.sync_action.outputs.delete_snapshot_token }}
@@ -217,10 +249,10 @@ jobs:
 
       # Cross-repo workflow_call runs inside the caller's checkout where `./` points to the caller repo,
       # so invoke this repository's root composite Action directly.
-      # Pinned to the frozen v1.4.3 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.3).
+      # Temporarily @main until v1.5.0 two-step immutable 40-char SHA release pin.
       - name: Dry-run Google Drive sync
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
+        uses: r3v01nter/gdrive-to-github-action@main
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -234,6 +266,10 @@ jobs:
           pr_branch: ${{ inputs.pr_branch }}
           pr_title: ${{ inputs.pr_title }}
           pr_labels: ${{ inputs.pr_labels }}
+          pr_draft: ${{ inputs.pr_draft }}
+          pr_assignees: ${{ inputs.pr_assignees }}
+          pr_reviewers: ${{ inputs.pr_reviewers }}
+          max_depth: ${{ inputs.max_depth }}
           unzip_archives: ${{ inputs.unzip_archives }}
           export_google_docs: ${{ inputs.export_google_docs }}
           google_docs_export_formats: ${{ inputs.google_docs_export_formats }}
@@ -268,6 +304,9 @@ jobs:
       pr_url: ${{ steps.sync_action.outputs.pr_url }}
       staged_count: ${{ steps.sync_action.outputs.staged_count }}
       staged_bytes: ${{ steps.sync_action.outputs.staged_bytes }}
+      added_count: ${{ steps.sync_action.outputs.added_count }}
+      modified_count: ${{ steps.sync_action.outputs.modified_count }}
+      deleted_count: ${{ steps.sync_action.outputs.deleted_count }}
       ignored_count: ${{ steps.sync_action.outputs.ignored_count }}
       planned_deletions: ${{ steps.sync_action.outputs.planned_deletions }}
       delete_snapshot_token: ${{ steps.sync_action.outputs.delete_snapshot_token }}
@@ -281,10 +320,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.GH_TOKEN || github.token }}
 
-      # Pinned to the frozen v1.4.3 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.3).
+      # Temporarily @main until v1.5.0 two-step immutable 40-char SHA release pin.
       - name: Sync Google Drive folder
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
+        uses: r3v01nter/gdrive-to-github-action@main
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -298,6 +337,10 @@ jobs:
           pr_branch: ${{ inputs.pr_branch }}
           pr_title: ${{ inputs.pr_title }}
           pr_labels: ${{ inputs.pr_labels }}
+          pr_draft: ${{ inputs.pr_draft }}
+          pr_assignees: ${{ inputs.pr_assignees }}
+          pr_reviewers: ${{ inputs.pr_reviewers }}
+          max_depth: ${{ inputs.max_depth }}
           unzip_archives: ${{ inputs.unzip_archives }}
           export_google_docs: ${{ inputs.export_google_docs }}
           google_docs_export_formats: ${{ inputs.google_docs_export_formats }}
@@ -333,6 +376,9 @@ jobs:
       pr_url: ${{ steps.sync_action.outputs.pr_url }}
       staged_count: ${{ steps.sync_action.outputs.staged_count }}
       staged_bytes: ${{ steps.sync_action.outputs.staged_bytes }}
+      added_count: ${{ steps.sync_action.outputs.added_count }}
+      modified_count: ${{ steps.sync_action.outputs.modified_count }}
+      deleted_count: ${{ steps.sync_action.outputs.deleted_count }}
       ignored_count: ${{ steps.sync_action.outputs.ignored_count }}
       planned_deletions: ${{ steps.sync_action.outputs.planned_deletions }}
       delete_snapshot_token: ${{ steps.sync_action.outputs.delete_snapshot_token }}
@@ -346,10 +392,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.GH_TOKEN || github.token }}
 
-      # Pinned to the frozen v1.4.3 runtime commit (action.yml and src/ are byte-for-byte identical to v1.4.3).
+      # Temporarily @main until v1.5.0 two-step immutable 40-char SHA release pin.
       - name: Sync Google Drive folder
         id: sync_action
-        uses: r3v01nter/gdrive-to-github-action@e5d439cb855bd7db713566d3d17bfb35af8f54bd # v1.4.3
+        uses: r3v01nter/gdrive-to-github-action@main
         with:
           gdrive_sa_json: ${{ secrets.GDRIVE_SA_JSON }}
           gdrive_access_token: ${{ secrets.GDRIVE_ACCESS_TOKEN }}
@@ -363,6 +409,10 @@ jobs:
           pr_branch: ${{ inputs.pr_branch }}
           pr_title: ${{ inputs.pr_title }}
           pr_labels: ${{ inputs.pr_labels }}
+          pr_draft: ${{ inputs.pr_draft }}
+          pr_assignees: ${{ inputs.pr_assignees }}
+          pr_reviewers: ${{ inputs.pr_reviewers }}
+          max_depth: ${{ inputs.max_depth }}
           unzip_archives: ${{ inputs.unzip_archives }}
           export_google_docs: ${{ inputs.export_google_docs }}
           google_docs_export_formats: ${{ inputs.google_docs_export_formats }}
