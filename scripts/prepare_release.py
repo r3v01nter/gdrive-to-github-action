@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import re
+import shlex
 import sys
 
 REPO_SLUG = "r3v01nter/gdrive-to-github-action"
@@ -46,6 +47,10 @@ _ANY_ACTION_SHA_RE = re.compile(
     rf"{re.escape(REPO_SLUG)}(?:/\.github/workflows/sync-reusable\.yml)?@([0-9a-f]{{40}})"
 )
 _LINK_RE = re.compile(r"\[[^\]]*\]\((\.{1,2}/[^)#]+)(?:#[^)]*)?\)")
+_REF_LINK_RE = re.compile(
+    r"^[ ]{0,3}\[[^\]]+\]:[ \t]*<?(\.{1,2}/[^>\s#]+)(?:#[^>\s]*)?>?",
+    re.MULTILINE,
+)
 
 
 def _validate_version(version: str) -> str:
@@ -276,15 +281,15 @@ def verify_repo(
             continue
         rel = fp.relative_to(resolved_root).as_posix()
         raw = fp.read_bytes()
-        if b"\r\n" in raw:
-            errors.append(f"CRLF: {rel}")
         try:
             txt = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for lineno, line in enumerate(txt.splitlines(), 1):
-            if "@main" in line and not (rel == "llms.txt" and "never mutable `@main`" in line):
-                if rel != "scripts/prepare_release.py":
+        if b"\r\n" in raw:
+            errors.append(f"CRLF: {rel}")
+        if not rel.startswith("tests/") and rel != "scripts/prepare_release.py":
+            for lineno, line in enumerate(txt.splitlines(), 1):
+                if "@main" in line and not (rel == "llms.txt" and "never mutable `@main`" in line):
                     errors.append(f"MUTABLE_MAIN {rel}:{lineno}")
         if rel not in ("CHANGELOG.md", "scripts/prepare_release.py"):
             for m in _ANY_ACTION_SHA_RE.finditer(txt):
@@ -293,6 +298,10 @@ def verify_repo(
                     errors.append(f"STALE_SHA {rel}: {found_sha}")
         if fp.suffix == ".md":
             for m in _LINK_RE.finditer(txt):
+                target = (fp.parent / m.group(1)).resolve()
+                if not target.exists():
+                    errors.append(f"BROKEN_LINK {rel} -> {m.group(1)}")
+            for m in _REF_LINK_RE.finditer(txt):
                 target = (fp.parent / m.group(1)).resolve()
                 if not target.exists():
                     errors.append(f"BROKEN_LINK {rel} -> {m.group(1)}")
@@ -310,17 +319,20 @@ def format_tag_commands(version: str, release_sha: str, title: str | None = None
     """Return local SSH-signed tag, v1 advance, and Draft Release commands."""
     _validate_version(version)
     _validate_sha(release_sha, "release_sha")
-    msg = title or f"{version} — Release"
+    msg = title if title is not None else f"{version} — Release"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in msg):
+        raise ValueError("Tag title must not contain newlines or control characters.")
+    q_msg = shlex.quote(msg)
     return "\n".join([
         "# Run locally with your SSH-signed Git config (tag.gpgsign=true / gpg.format=ssh):",
         "git fetch origin",
-        f'git tag -s {version} {release_sha} -m "{msg}"',
+        f"git tag -s {version} {release_sha} -m {q_msg}",
         f"git tag -v {version}",
         f"git push origin refs/tags/{version}",
         f"gh api -X PATCH repos/{REPO_SLUG}/git/refs/tags/v1 -f sha={release_sha} -F force=true",
         (
             f"gh release create {version} --repo {REPO_SLUG} --draft --target {release_sha} "
-            f'--title "{msg}" --notes-file release_notes.md'
+            f"--title {q_msg} --notes-file release_notes.md"
         ),
     ])
 

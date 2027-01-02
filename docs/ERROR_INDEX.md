@@ -25,6 +25,7 @@
 | Secret name rejected / garbled YAML on save | Browser auto-translate mutated field names or YAML keywords | Turn off browser auto-translate and re-enter exact names |
 | Checked `Enable debug logging`, guardrail still blocks | Actions debug logging does not bypass security guardrails | Fix the underlying `error_code` (use `debug_listing: true` only for safe filenames) |
 | `PR_PERMISSION_DENIED` (`not permitted to create or approve pull requests`) | Repo blocks GitHub Actions from opening Pull Requests | Enable `Allow GitHub Actions to create and approve pull requests` in Actions settings |
+| `PR_ERROR` | GitHub API error while listing, creating, or updating the Pull Request | Check workflow log error details, `pull-requests: write`, and existing PR state; the branch is already pushed |
 | Sync PR opened, downstream `pull_request` CI never runs | Built-in `github.token` does not trigger downstream workflows | Chain a read-only job in the same workflow (`caller-mobile-auto.yml`) or pass PAT/App `GH_TOKEN` |
 | `PUSH_PERMANENT_ERROR` (`GH006` / `GH013` / `protected branch`) | `push_mode: direct` cannot push to a protected branch | Switch to `push_mode: pr` and merge via Pull Request |
 | Mobile run shows `cancelled` | User tapped Cancel or closed confirmation incorrectly | Re-trigger `Run workflow` and close the app without cancelling |

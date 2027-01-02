@@ -110,7 +110,15 @@ def _is_template_wrapped(val: str) -> bool:
     if inner is None or not inner:
         return False
     if _TEMPLATE_UPPER_ALPHA_RE.fullmatch(inner):
-        return True
+        if _is_placeholder_word_phrase(inner):
+            return True
+        tokens = [tok for tok in inner.lower().split("_") if tok]
+        if len(tokens) == 1 and (len(tokens[0]) <= 11 or tokens[0] in _TEMPLATE_UPPER_ENV_WORDS):
+            return True
+        return bool(tokens) and not any(
+            len(tok) >= 12 and tok not in _TEMPLATE_UPPER_ENV_WORDS
+            for tok in tokens
+        )
     if _TEMPLATE_UPPER_MIXED_RE.fullmatch(inner):
         if _is_placeholder_word_phrase(inner):
             return True

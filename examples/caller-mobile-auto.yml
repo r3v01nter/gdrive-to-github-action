@@ -63,6 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - << 'PYEOF'
+          import html
           import json
           import os
           import re
@@ -241,12 +242,23 @@ jobs:
               print("::warning::Unexpected LLM response format; skipping comment.")
               sys.exit(0)
 
-          # Defuse accidental marker spoofing, external images/links, workflow commands, and @mentions.
+          # Thoroughly neutralize marker spoofing, HTML/entities, inline/reference images & links,
+          # autolinks, bare URLs, workflow commands, and @mentions, then wrap in a dynamic tilde fence.
           sanitized = review_text.replace(MARKER, "")
+          sanitized = re.sub(r"(?i)&#(?:[0-9]+|x[0-9a-f]+);?", "[entity]", sanitized)
           sanitized = re.sub(r"!\[([^\[\]]*)\]\([^)]*\)", r"[image omitted: \1]", sanitized)
           sanitized = re.sub(r"\[([^\[\]]+)\]\([^)]*\)", r"\1 (link stripped)", sanitized)
+          sanitized = re.sub(r"!\[([^\[\]]*)\]\[[^\]]*\]", r"[image omitted: \1]", sanitized)
+          sanitized = re.sub(r"\[([^\[\]]+)\]\[[^\]]*\]", r"\1 (link stripped)", sanitized)
+          sanitized = re.sub(r"(?m)^[ ]{0,3}\[[^\]]+\]:.*$", "[reference link removed]", sanitized)
+          sanitized = re.sub(r"(?i)<https?://[^>\s]+>", "[link stripped]", sanitized)
+          sanitized = re.sub(r"(?i)(https?)://", r"\1[://]", sanitized)
+          sanitized = re.sub(r"(?i)\bwww\.", "www[.]", sanitized)
+          sanitized = html.escape(sanitized, quote=False)
           sanitized = re.sub(r"(?m)^::", r"\\::", sanitized)
           sanitized = sanitized.replace("@", "@\u200b")
+          max_tildes = max((len(m.group(0)) for m in re.finditer(r"~+", sanitized)), default=0)
+          fence = "~" * max(4, max_tildes + 1)
           heading = (
               "### AI Advisory Review — PARTIAL (Truncated to first 24,000 chars)"
               if truncated
@@ -260,7 +272,7 @@ jobs:
           comment_body = (
               f"{MARKER}\n"
               f"{heading}\n\n"
-              f"{sanitized}{trunc_note}\n\n"
+              f"{fence}text\n{sanitized}\n{fence}{trunc_note}\n\n"
               "---\n"
               "_Advisory only — this automated note is **not** a security guarantee. "
               "Always review the diff before merging._"

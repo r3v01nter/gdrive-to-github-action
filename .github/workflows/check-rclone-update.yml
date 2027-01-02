@@ -151,7 +151,7 @@ jobs:
                           "api",
                           f"repos/{repo}/issues?state=open&per_page=100&page={page_num}",
                           "--jq",
-                          "[.[] | {is_pr: (.pull_request != null), title: (.title // \"\")}]",
+                          "[.[] | {is_pr: (.pull_request != null), login: ((.user // {}).login // \"\"), title: (.title // \"\")}]",
                       ],
                       max_bytes=remaining_bytes,
                       timeout_sec=30,
@@ -172,7 +172,7 @@ jobs:
                   print("::error::Unexpected open issues API response shape.")
                   sys.exit(1)
               for item in items:
-                  if not item.get("is_pr"):
+                  if not item.get("is_pr") and item.get("login") == "github-actions[bot]":
                       item_title = str(item.get("title", "")).strip()
                       if item_title:
                           open_titles.append(item_title)
@@ -182,8 +182,8 @@ jobs:
               if len(items) < 100:
                   break
           else:
-              print(f"::warning::Open issues reached {MAX_ISSUE_PAGES}-page cap; skipping issue creation to avoid duplicates.")
-              sys.exit(0)
+              print(f"::error::Open issues reached {MAX_ISSUE_PAGES}-page cap; aborting issue creation to avoid duplicates.")
+              sys.exit(1)
 
           has_deps_label = False
           lbl_proc = subprocess.run(

@@ -125,6 +125,28 @@ class PrepareReleaseTestSuite(unittest.TestCase):
             self.assertIn("MUTABLE_MAIN extra.md", joined)
             self.assertIn("BROKEN_LINK extra.md", joined)
 
+    def test_verify_skips_binary_crlf_and_tests_main_and_checks_ref_links(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            _seed_mini_repo(root)
+            prepare_release.pin_runtime(root, "v1.5.0", NEW_RT)
+            prepare_release.pin_reusable(root, "v1.5.0", NEW_RT, NEW_REL)
+
+            # Non-UTF-8 binary containing CRLF bytes must not raise false-positive CRLF errors.
+            (root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\r\n")
+            # Test fixtures mentioning @main inside tests/ must not trigger MUTABLE_MAIN.
+            (root / "tests").mkdir()
+            _write_lf(root / "tests/fixture.py", f'REF = "{prepare_release.REPO_SLUG}@main"\n')
+            self.assertEqual(
+                prepare_release.verify_repo(root, "v1.5.0", NEW_RT, release_sha=NEW_REL),
+                [],
+            )
+
+            # Reference-style broken relative link must be caught.
+            _write_lf(root / "refs.md", "See [doc][ref]\n\n[ref]: ./missing-ref.md\n")
+            errs = prepare_release.verify_repo(root, "v1.5.0", NEW_RT, release_sha=NEW_REL)
+            self.assertTrue(any("BROKEN_LINK refs.md -> ./missing-ref.md" in e for e in errs))
+
     def test_print_tag_cmd_includes_local_ssh_signing(self):
         out = prepare_release.format_tag_commands("v1.5.0", NEW_REL, title="v1.5.0 — UX & AI Docs")
         self.assertIn("git tag -s v1.5.0", out)
@@ -132,6 +154,15 @@ class PrepareReleaseTestSuite(unittest.TestCase):
         self.assertIn("git push origin refs/tags/v1.5.0", out)
         self.assertIn(f"refs/tags/v1 -f sha={NEW_REL}", out)
         self.assertIn("--draft", out)
+
+        # Metacharacters are single-quoted via shlex.quote; newlines/control chars rejected.
+        quoted = prepare_release.format_tag_commands("v1.5.0", NEW_REL, title="v1.5.0 $(id) 'ok'")
+        self.assertIn("-m 'v1.5.0 $(id) '\"'\"'ok'\"'\"''", quoted)
+        self.assertIn("--title 'v1.5.0 $(id) '\"'\"'ok'\"'\"''", quoted)
+        for bad_title in ("line1\nline2", "bad\rtitle", "nul\x00title"):
+            with self.subTest(bad_title=bad_title):
+                with self.assertRaises(ValueError):
+                    prepare_release.format_tag_commands("v1.5.0", NEW_REL, title=bad_title)
 
 
 if __name__ == "__main__":

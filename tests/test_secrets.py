@@ -878,7 +878,10 @@ class SecretsTestSuite(GuardrailsTestBase):
             self.assertEqual(ctx.exception.error_code, "INVALID_INPUT")
 
     def test_uppercase_high_entropy_templates_blocked_and_env_names_allowed(self):
+        from guardrails_lib.secrets import is_placeholder_value
+
         upper_secret = "Q7M2Z9K4P8X3R6W1N5V0B2H7C9D4F8J3L6T1Y5U"
+        pure_upper_secret = "QWMZKPXRVNBHJTDFGLCYSA"
         blocked_cases = (
             f"api_key=<{upper_secret}>",
             f"api_key=${{{upper_secret}}}",
@@ -887,12 +890,23 @@ class SecretsTestSuite(GuardrailsTestBase):
             f"https://service:<{upper_secret}>@example.invalid/",
             "api_key=${TOKEN_Q7M2Z9K4P8X3R6W1}",
             "api_key=${OAUTH2_CLIENT_SECRET}ExtraReal99!",
+            f"api_key=<{pure_upper_secret}>",
+            f"api_key=${{{pure_upper_secret}}}",
+            f"password={{{{{pure_upper_secret}}}}}",
+            f"token=$({pure_upper_secret})",
+            f"api_key=${{TOKEN_{pure_upper_secret}}}",
+            "api_key=<QWMZKPXRVNBHJTD>",
         )
         for line in blocked_cases:
-            with self.subTest(blocked=line[:24]):
+            with self.subTest(blocked=line[:28]):
                 hits: list[str] = []
                 guardrails.scan_text_for_hits(line, hits)
                 self.assertTrue(hits, f"expected secret hit for {line!r}")
+
+        self.assertFalse(is_placeholder_value(f"<{pure_upper_secret}>"))
+        self.assertFalse(is_placeholder_value(f"${{{pure_upper_secret}}}"))
+        self.assertFalse(is_placeholder_value(f"${{TOKEN_{pure_upper_secret}}}"))
+        self.assertFalse(is_placeholder_value("<QWMZKPXRVNBH>"))
 
         allowed_cases = (
             "api_key=<PAT>",

@@ -122,6 +122,7 @@ jobs:
 
           jq_expr = (
               "[.[] | {number: .number, is_pr: (.pull_request != null), "
+              "login: ((.user // {}).login // \"\"), "
               f"has_marker: ((.body // \"\") | contains({json.dumps(MARKER)}))}}]"
           )
           existing_number = None
@@ -129,8 +130,8 @@ jobs:
           for page_num in range(1, MAX_ISSUE_PAGES + 1):
               remaining = MAX_ISSUE_API_BYTES - bytes_total
               if remaining <= 0:
-                  print("::warning::Open issues response exceeded 256 KiB cap; skipping alert update.")
-                  sys.exit(0)
+                  print("::error::Open issues response exceeded 256 KiB cap; aborting alert update.")
+                  sys.exit(1)
               try:
                   rc, raw_bytes, overflow = _run_bounded_gh(
                       [
@@ -144,11 +145,11 @@ jobs:
                       timeout_sec=30,
                   )
               except TimeoutError:
-                  print(f"::warning::Timed out listing open issues on page {page_num}; skipping alert update.")
-                  sys.exit(0)
+                  print(f"::error::Timed out listing open issues on page {page_num}; aborting alert update.")
+                  sys.exit(1)
               if overflow:
-                  print("::warning::Open issues response exceeded 256 KiB cap; skipping alert update.")
-                  sys.exit(0)
+                  print("::error::Open issues response exceeded 256 KiB cap; aborting alert update.")
+                  sys.exit(1)
               if rc != 0:
                   print("::error::Failed to query open issues for failure alert deduplication.")
                   sys.exit(1)
@@ -159,14 +160,18 @@ jobs:
                   print("::error::Unexpected open issues API response shape.")
                   sys.exit(1)
               for item in items:
-                  if not item.get("is_pr") and item.get("has_marker") is True:
+                  if (
+                      not item.get("is_pr")
+                      and item.get("login") == "github-actions[bot]"
+                      and item.get("has_marker") is True
+                  ):
                       existing_number = item.get("number")
                       break
               if existing_number is not None or len(items) < 100:
                   break
           else:
-              print(f"::warning::Open issues reached {MAX_ISSUE_PAGES}-page cap; skipping alert issue creation.")
-              sys.exit(0)
+              print(f"::error::Open issues reached {MAX_ISSUE_PAGES}-page cap; aborting alert issue update.")
+              sys.exit(1)
 
           title = "alert(sync): Google Drive sync failed"
           body = (
@@ -188,7 +193,19 @@ jobs:
           else:
               cmd = ["gh", "api", "-X", "POST", f"repos/{repo}/issues", "--input", "-"]
               action_word = "created"
-          proc = subprocess.run(cmd, input=payload, capture_output=True, text=True, encoding="utf-8", check=False)
+          try:
+              proc = subprocess.run(
+                  cmd,
+                  input=payload,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  timeout=30,
+                  check=False,
+              )
+          except subprocess.TimeoutExpired:
+              print("::error::Timed out creating or updating failure alert issue.")
+              sys.exit(1)
           if proc.returncode != 0:
               print("::error::Failed to create or update failure alert issue.")
               sys.exit(1)

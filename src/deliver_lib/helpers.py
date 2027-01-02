@@ -508,6 +508,16 @@ def _safe_int_str(raw: str) -> str:
     cleaned = raw.strip()
     return cleaned if re.fullmatch(r"[0-9]+", cleaned) else "0"
 
+def _md_table_code(val: str, *, max_len: int) -> str:
+    if len(val) > max_len:
+        val = val[: max(0, max_len - 3)] + "..."
+    escaped = val.replace("|", "\\|")
+    max_ticks = max((len(m.group(0)) for m in re.finditer(r"`+", escaped)), default=0)
+    fence = "`" * (max_ticks + 1)
+    if escaped.startswith("`") or escaped.endswith("`"):
+        return f"{fence} {escaped} {fence}"
+    return f"{fence}{escaped}{fence}"
+
 def build_pr_body(env: dict[str, str] | None = None) -> str:
     """Build a compact, privacy-aware, size-capped Markdown PR body."""
     cfg = os.environ if env is None else env
@@ -534,7 +544,7 @@ def build_pr_body(env: dict[str, str] | None = None) -> str:
     ):
         run_cell = f"[#{run_id}]({server_url}/{repo}/actions/runs/{run_id})"
     else:
-        run_cell = f"`{safe_log_str(run_id or 'local')}`"
+        run_cell = _md_table_code(safe_log_str(run_id or "local"), max_len=64)
 
     entries: list[str] = []
     changes_file = cfg.get("PR_CHANGES_FILE", "").strip()
@@ -550,9 +560,9 @@ def build_pr_body(env: dict[str, str] | None = None) -> str:
         "",
         "| Metric | Value |",
         "| :--- | :--- |",
-        f"| Target subdir | `{target}` |",
-        f"| Base branch | `{pr_base}` |",
-        f"| Commit SHA | `{pr_commit}` |",
+        f"| Target subdir | {_md_table_code(target, max_len=256)} |",
+        f"| Base branch | {_md_table_code(pr_base, max_len=256)} |",
+        f"| Commit SHA | {_md_table_code(pr_commit, max_len=64)} |",
         f"| Workflow run | {run_cell} |",
         f"| Changes | `+{added} / ~{modified} / -{deleted}` |",
         f"| Staged files | {staged_count} |",
@@ -571,18 +581,22 @@ def build_pr_body(env: dict[str, str] | None = None) -> str:
             details_open = f"\n\n<details><summary>Changed files (showing up to {MAX_PR_FILES_SHOWN} of {len(entries)})</summary>\n\n{fence}text\n"
             details_close = f"\n{fence}\n</details>"
             suffix_trunc = f"\n... (truncated; showing first {{k}} of {len(entries)})"
-            budget = MAX_PR_BODY_BYTES - len((base_text + details_open + details_close + footer).encode("utf-8")) - 96
-            kept: list[str] = []
-            used = 0
-            for idx_e, sline in enumerate(shown):
-                add_len = len(sline.encode("utf-8")) + (1 if idx_e > 0 else 0)
-                if used + add_len > budget:
-                    break
-                kept.append(sline)
-                used += add_len
-            if len(entries) > len(kept):
-                kept.append(suffix_trunc.format(k=len(kept)).lstrip("\n"))
-            body = base_text + details_open + "\n".join(kept) + details_close + footer
+            overhead = len((base_text + details_open + details_close + footer).encode("utf-8"))
+            if overhead + 96 > MAX_PR_BODY_BYTES:
+                body = base_text + footer
+            else:
+                budget = MAX_PR_BODY_BYTES - overhead - 96
+                kept: list[str] = []
+                used = 0
+                for idx_e, sline in enumerate(shown):
+                    add_len = len(sline.encode("utf-8")) + (1 if idx_e > 0 else 0)
+                    if used + add_len > budget:
+                        break
+                    kept.append(sline)
+                    used += add_len
+                if len(entries) > len(kept):
+                    kept.append(suffix_trunc.format(k=len(kept)).lstrip("\n"))
+                body = base_text + details_open + "\n".join(kept) + details_close + footer
         else:
             body = base_text + footer
     else:
@@ -594,7 +608,9 @@ def build_pr_body(env: dict[str, str] | None = None) -> str:
 
     encoded = body.encode("utf-8")
     if len(encoded) > MAX_PR_BODY_BYTES:
-        return encoded[:MAX_PR_BODY_BYTES].decode("utf-8", errors="ignore")
+        footer_b = footer.encode("utf-8")
+        keep_head = max(0, MAX_PR_BODY_BYTES - len(footer_b))
+        return encoded[:keep_head].decode("utf-8", errors="ignore") + footer
     return body
 
 def _parse_bool(val: str) -> bool:

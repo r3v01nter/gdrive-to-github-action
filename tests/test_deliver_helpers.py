@@ -270,6 +270,33 @@ class DeliverHelpersTestSuite(unittest.TestCase):
             })
             self.assertLessEqual(len(huge_body.encode("utf-8")), helpers.MAX_PR_BODY_BYTES)
             self.assertIn("</details>", huge_body)
+            self.assertTrue(huge_body.endswith("Review before merging.\n"))
+
+            # Pipe & backtick characters in table metadata must not break GFM table cells.
+            special_body = helpers.build_pr_body({
+                **base_env,
+                "CLEAN_SUBDIR": "release|prod/`v1`",
+                "PR_BASE": "feat|a`b",
+                "PR_COMMIT": "abc|123",
+                "IS_PRIVATE_REPO": "false",
+            })
+            self.assertIn("| Target subdir | `` release\\|prod/`v1` `` |", special_body)
+            self.assertIn("| Base branch | ``feat\\|a`b`` |", special_body)
+            self.assertIn("| Commit SHA | `abc\\|123` |", special_body)
+
+            # Oversized header metadata must be bounded so closing fence, </details>, and footer survive.
+            huge_hdr_body = helpers.build_pr_body({
+                **base_env,
+                "CLEAN_SUBDIR": "s" * 20000,
+                "PR_BASE": "b" * 20000,
+                "PR_COMMIT": "c" * 10000,
+                "IS_PRIVATE_REPO": "true",
+                "PR_CHANGES_FILE": str(diff_file),
+            })
+            self.assertLessEqual(len(huge_hdr_body.encode("utf-8")), helpers.MAX_PR_BODY_BYTES)
+            self.assertIn("~~~~~text\n", huge_hdr_body)
+            self.assertIn("\n~~~~~\n</details>", huge_hdr_body)
+            self.assertTrue(huge_hdr_body.endswith("Review before merging.\n"))
 
 
 class FilterRulesTestSuite(unittest.TestCase):
