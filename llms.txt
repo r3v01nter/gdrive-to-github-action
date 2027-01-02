@@ -7,7 +7,7 @@
 Always pin workflows to full 40-char commit SHAs (never mutable `@main`):
 
 - **Reusable workflow (`sync-reusable.yml`)**:
-  `r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@v1.5.0` *(pre-release placeholder — pin to the published `v1.5.0` release commit SHA after release)*
+  `r3v01nter/gdrive-to-github-action/.github/workflows/sync-reusable.yml@335c07693ff60b195eae340efcb5e9c13d788461 # v1.5.0`
 - **Composite Action (`action.yml`)**:
   `r3v01nter/gdrive-to-github-action@c80acb08c2856ee74f2a59cd7cdee97bbc22ae65 # v1.5.0`
 
